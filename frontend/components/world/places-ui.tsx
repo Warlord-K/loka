@@ -330,6 +330,7 @@ function AgentsSheet({
                               {selected && (
                                 <motion.span
                                   layoutId="agents-sheet-pill"
+                                  layoutDependency={a.id}
                                   transition={SEGMENT_SPRING}
                                   aria-hidden
                                   className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-paper ring-1 ring-inset ring-w-line2"
@@ -354,7 +355,7 @@ function AgentsSheet({
               <WSelect
                 ariaLabel="Choose agent"
                 size="sm"
-                className="min-w-0 flex-1"
+                className="w-56 min-w-0 max-w-full shrink"
                 value={agent?.id ?? ""}
                 onChange={setPicked}
                 options={mine.map((a) => ({
@@ -364,7 +365,7 @@ function AgentsSheet({
                   icon: <AgentFace agent={a} size={16} rounded="rounded-[0.25rem]" />,
                 }))}
               />
-              {sideToggle && <div className="shrink-0">{sideToggle}</div>}
+              {sideToggle && <div className="ml-auto shrink-0">{sideToggle}</div>}
             </div>
           </>
         )}

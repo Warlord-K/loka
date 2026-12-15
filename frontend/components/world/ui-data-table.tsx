@@ -29,10 +29,10 @@ export function WorldDataTable({ ariaLabel, columns, rows, maxHeight }: { ariaLa
   };
 
   return (
-    <div role="region" aria-label={ariaLabel} tabIndex={0} className={cn("min-w-0 max-w-full overflow-auto rounded-lg border-2 border-w-line bg-w-paper outline-hidden scrollbar-thin focus-visible:ring-2 focus-visible:ring-w-teal focus-visible:ring-offset-2 focus-visible:ring-offset-w-card", maxHeight)}>
+    <div role="region" aria-label={ariaLabel} tabIndex={0} className={cn("min-w-0 max-w-full overflow-auto rounded-lg border border-w-line2 bg-w-paper outline-hidden scrollbar-thin focus-visible:ring-2 focus-visible:ring-w-teal focus-visible:ring-offset-2 focus-visible:ring-offset-w-card", maxHeight)}>
       <table className="min-w-full border-collapse text-left text-w-sm">
         <thead className="sticky top-0 z-1">
-          <tr className="border-b-2 border-w-line bg-w-sand/45">
+          <tr className="border-b border-w-line bg-w-sand/45">
             {columns.map((column, index) => {
               const active = sort?.column === index;
               const next = active && sort.direction === "ascending" ? "descending" : "ascending";

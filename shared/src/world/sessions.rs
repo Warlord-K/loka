@@ -309,7 +309,8 @@ impl WorldStore {
         let usable = scope.map(|s| s.usable.to_vec());
         let managed = scope.map(|s| s.managed.to_vec());
         let chat_roles: Vec<String> = crate::guests::CHAT_SESSIONS.iter().map(|r| r.to_string()).collect();
-        Ok(sqlx::query_as::<_, SessionBrief>(
+        let agent_kind_r = agent_run_kind_sql("r");
+        Ok(sqlx::query_as::<_, SessionBrief>(&format!(
             "SELECT s.id, s.agent_id, s.role, s.backend, s.model, s.status, s.task_id, t.title AS task_title,
                     COALESCE(s.title, t.title) AS title, s.summary,
                     u.cost_usd, u.tokens, u.input_tokens, u.cached_input_tokens, u.runs, u.running,
@@ -320,16 +321,17 @@ impl WorldStore {
                         COALESCE(SUM(r.input_tokens + r.cached_input_tokens + r.output_tokens), 0)::int8 AS tokens,
                         COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS input_tokens,
                         COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS cached_input_tokens,
-                        COUNT(*)::int8 AS runs,
-                        COALESCE(BOOL_OR(r.status IN ('queued', 'running')), false) AS running
+                        COUNT(*) FILTER (WHERE {agent_kind_r})::int8 AS runs,
+                        COALESCE(BOOL_OR(r.status IN ('queued', 'running') AND {agent_kind_r}), false) AS running
                  FROM session_runs r WHERE r.session_id = s.id
              ) u ON TRUE
              WHERE ($1::uuid IS NULL OR s.agent_id = $1)
                AND ($2::uuid IS NULL OR s.id = $2)
+               AND ($2::uuid IS NOT NULL OR s.role NOT IN {INTERNAL_CHECK_RUN_KINDS_SQL})
                AND ($4::uuid[] IS NULL OR s.agent_id = ANY($4))
                AND ($5::uuid[] IS NULL OR s.agent_id = ANY($5) OR s.role <> ALL($6::text[]))
              ORDER BY s.updated_at DESC LIMIT $3",
-        )
+        ))
         .bind(agent_id)
         .bind(session_id)
         .bind(limit)

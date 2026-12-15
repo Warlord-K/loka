@@ -11,7 +11,7 @@ import { PLAYER_LOOK } from "./engine";
 import { BADGE, BAR_ICON, FOCUS, PIXEL } from "./styles";
 import { GlyphTile, eventGlyph } from "./event-glyphs";
 import { TOAST_CARD, TOAST_INNER, TOAST_SLEEK, TOAST_SLEEK_CARD, TOAST_SLEEK_INNER, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
-import { MENU } from "./controls";
+import { MENU, ProgressBar } from "./controls";
 import Glide from "./glide";
 import { Keycap } from "./keycap";
 
@@ -150,9 +150,7 @@ function XpRow({ progress, onClick }: { progress: Progress; onClick: () => void 
       className={cn("flex w-full items-center gap-2 border-t-2 border-w-line px-3 py-1.5 text-left transition-colors duration-200 hover:bg-w-sand/70", FOCUS, "focus-visible:ring-inset focus-visible:ring-offset-0")}
     >
       <span className={cn(PIXEL, "shrink-0 text-w-sm leading-none text-w-text")}>Lv {progress.level}</span>
-      <span className="h-2.5 min-w-16 flex-1 overflow-hidden rounded-[0.1875rem] border-[1.5px] border-w-ink bg-w-field p-px" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Progress to the next level">
-        <span className="block h-full rounded-[1px] bg-w-teal bg-[repeating-linear-gradient(90deg,transparent_0_5px,rgb(var(--w-ink)/0.18)_5px_6px)] transition-[width] duration-500 motion-reduce:transition-none" style={{ width: `${pct}%` }} />
-      </span>
+      <ProgressBar value={pct} max={100} label="Progress to the next level" valueText={`${pct}%`} className="min-w-16 flex-1" />
       <span className={cn(PIXEL, "shrink-0 text-w-xs leading-none tabular-nums text-w-muted")}>{progress.xp} xp</span>
       {progress.streak_alive && progress.streak > 1 && <span className={cn(PIXEL, "shrink-0 text-w-xs leading-none text-w-warn")} title={`${progress.streak} day streak`}>{progress.streak}d</span>}
     </button>

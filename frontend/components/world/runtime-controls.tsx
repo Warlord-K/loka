@@ -632,7 +632,7 @@ function EffortRail({ value, onChange, options }: { value: string; onChange: (va
                 onClick={() => (on ? setOpen((was) => !was) : onChange(option.value))}
                 className={cn(SEGMENT_ITEM, "relative isolate px-2 py-0.5 text-w-xs", on ? "text-w-strong" : SEGMENT_OFF)}
               >
-                {on && <motion.span layoutId="effort-knob" transition={reduce ? { duration: 0 } : SEGMENT_SPRING} aria-hidden className="absolute inset-0 -z-10 rounded-[0.25rem] border border-w-line bg-w-sand" />}
+                {on && <motion.span layoutId="effort-knob" layoutDependency={option.value} transition={reduce ? { duration: 0 } : SEGMENT_SPRING} aria-hidden className="absolute inset-0 -z-10 rounded-[0.25rem] border border-w-line bg-w-sand" />}
                 {option.label}
               </button>
             </motion.span>

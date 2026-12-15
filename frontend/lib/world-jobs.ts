@@ -50,11 +50,17 @@ function earliest(a: string, b: string): string {
   return ta <= tb ? a : b;
 }
 
+export const INTERNAL_CHECK_JOB_KINDS: Record<string, true> = {
+  script: true,
+  check: true,
+};
+
 export function dedupeAgentJobs<T extends JobLike>(jobs: readonly T[] | null | undefined): DedupedJob<T>[] {
   if (!jobs?.length) return [];
   const byKey = new Map<string, { primary: T; queuedCount: number }>();
   const order: string[] = [];
   for (const job of jobs) {
+    if (INTERNAL_CHECK_JOB_KINDS[job.kind]) continue;
     const key = jobKey(job);
     const existing = byKey.get(key);
     const queued = !isRunning(job);

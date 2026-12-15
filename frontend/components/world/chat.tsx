@@ -497,10 +497,14 @@ export function ChatPanel({
     },
     [channelMessages, current, cachedChannel, queryCachedMessages, deletedMessageKeys],
   );
+  const listedChannel = current && !detail ? channels.find((channel) => channel.id === current) : undefined;
+  const shown: (ChannelDetail & { peers?: string | null; peer_id?: string | null }) | null = detail
+    ?? (listedChannel ? { id: listedChannel.id, name: listedChannel.name, topic: listedChannel.topic, kind: listedChannel.kind, members: [], peers: listedChannel.peers, peer_id: listedChannel.peer_id } : null);
+  const channelLoaded = readChannel === current || cachedChannel?.messages !== undefined;
   const focusedSnapshot = focusChannel && focusChannel.id === detail?.id ? focusChannel.message : undefined;
   const channelHead = useRef<HTMLElement>(null);
   const channelBody = useRef<HTMLDivElement>(null);
-  useConversationReveal(agentId ? null : current, !!detail && (readChannel === current || cachedChannel?.messages !== undefined), channelHead, channelBody);
+  useConversationReveal(agentId ? null : current, !!shown && channelLoaded, channelBody);
   const focusedMessage = focusedSnapshot && !deletedMessageKeys.has(`${focusedSnapshot.channel_id}:${focusedSnapshot.id}`) ? focusedSnapshot : undefined;
   const messages = useMemo(() => {
     if (!focusedMessage || loadedMessages.some((message) => message.id === focusedMessage.id)) return loadedMessages;
@@ -1472,10 +1476,10 @@ export function ChatPanel({
 
         <section className={cn("@container/thread min-w-0 flex-1 flex-col", listShown ? cn("hidden", !compact && "sm:flex") : "flex")}>
           {selectedAgent && renderAgent ? (
-            <div key={selectedAgent.id} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col">
+            <div key={selectedAgent.id} className="flex min-h-0 flex-1 flex-col">
               {renderAgent(selectedAgent, { back: backToChats, open: selectAgent, foreground: conversationForeground })}
             </div>
-          ) : detail ? (
+          ) : shown ? (
             <>
               <header ref={channelHead} className={cn(VIEW_BAR, "bg-w-paper sm:px-4")}>
                 {!locked && (
@@ -1483,31 +1487,32 @@ export function ChatPanel({
                     <ArrowLeft size={16} weight="bold" />
                   </button>
                 )}
-                {detail.kind === "dm" ? (
-                  <PersonAvatar id={dmAvatarId(detail)} name={dmTitle(detail)} size={26} soft />
+                {shown.kind === "dm" ? (
+                  <PersonAvatar id={dmAvatarId(shown)} name={dmTitle(shown)} size={26} soft />
                 ) : (
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-w-aqua text-w-link ring-1 ring-inset ring-w-teal/30">
-                    {detail.kind === "team" ? <UsersThree size={15} weight="duotone" /> : <Hash size={15} weight="duotone" />}
+                    {shown.kind === "team" ? <UsersThree size={15} weight="duotone" /> : <Hash size={15} weight="duotone" />}
                   </span>
                 )}
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <h2
-                    title={detail.kind === "dm" ? dmTitle(detail) : detail.name}
+                    key={shown.id}
+                    title={shown.kind === "dm" ? dmTitle(shown) : shown.name}
                     className={cn(
-                      "min-w-0 truncate text-w-sm font-semibold leading-none text-w-strong @sm/thread:text-w-base",
-                      detail.topic && "@md/thread:max-w-[50%] @md/thread:shrink-0",
+                      "min-w-0 truncate motion-safe:animate-w-title text-w-sm font-semibold leading-none text-w-strong @sm/thread:text-w-base",
+                      shown.topic && "@md/thread:max-w-[50%] @md/thread:shrink-0",
                     )}
                   >
-                    {detail.kind === "dm" ? dmTitle(detail) : detail.name}
+                    {shown.kind === "dm" ? dmTitle(shown) : shown.name}
                   </h2>
-                  {detail.topic && (
+                  {shown.topic && (
                     <>
                       <span aria-hidden className="hidden h-3.5 w-px shrink-0 bg-w-line @md/thread:block" />
                       <PopoverPrimitive.Root>
                         <PopoverPrimitive.Trigger asChild>
                           <button
                             type="button"
-                            title={detail.topic}
+                            title={shown.topic}
                             aria-label="Channel topic"
                             className={cn(
                               "hidden min-w-0 truncate rounded-md px-1 py-0.5 text-left text-w-xs text-w-muted transition-colors hover:bg-w-sand/70 hover:text-w-text @md/thread:block",
@@ -1515,15 +1520,15 @@ export function ChatPanel({
                               "focus-visible:ring-offset-0",
                             )}
                           >
-                            {detail.topic}
+                            {shown.topic}
                           </button>
                         </PopoverPrimitive.Trigger>
                         <PopoverPrimitive.Portal>
                           <PopoverPrimitive.Content side="bottom" align="start" sideOffset={8} collisionPadding={12} className={cn(MENU, "w-72 max-w-(--radix-popover-content-available-width) p-3")}>
                             <p className="truncate text-w-xs font-semibold text-w-muted">
-                              {detail.kind === "team" ? detail.name : detail.kind === "dm" ? dmTitle(detail) : `#${detail.name}`}
+                              {shown.kind === "team" ? shown.name : shown.kind === "dm" ? dmTitle(shown) : `#${shown.name}`}
                             </p>
-                            <p className="mt-1 whitespace-pre-wrap break-words text-w-xs leading-relaxed text-w-text">{detail.topic}</p>
+                            <p className="mt-1 whitespace-pre-wrap break-words text-w-xs leading-relaxed text-w-text">{shown.topic}</p>
                           </PopoverPrimitive.Content>
                         </PopoverPrimitive.Portal>
                       </PopoverPrimitive.Root>
@@ -1531,22 +1536,22 @@ export function ChatPanel({
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {detail.kind !== "dm" && detail.members.length > 0 && (
-                    <>
+                  {shown.kind !== "dm" && shown.members.length > 0 && (
+                    <span className="flex items-center gap-1.5 motion-safe:animate-w-fade">
                       <AvatarGroup
                         className="hidden @lg/thread:flex"
-                        overflow={Math.max(0, detail.members.length - 6)}
+                        overflow={Math.max(0, shown.members.length - 6)}
                         overflowSlot={
-                          detail.members.length > 6 ? (
+                          shown.members.length > 6 ? (
                             <ChannelMembersPopover
-                              members={detail.members}
-                              topic={detail.topic}
+                              members={shown.members}
+                              topic={shown.topic}
                               portraits={portraits}
                               onMention={mention}
                               trigger={(
                                 <button
                                   type="button"
-                                  aria-label={`Show all ${detail.members.length} members`}
+                                  aria-label={`Show all ${shown.members.length} members`}
                                   className={cn(
                                     "relative z-0 flex rounded-lg border-2 border-w-paper bg-w-paper shadow-[0_1px_0_rgb(var(--w-ink)/0.16)] transition-transform duration-150 hover:-translate-y-0.5 motion-reduce:hover:translate-none",
                                     FOCUS,
@@ -1554,14 +1559,14 @@ export function ChatPanel({
                                   )}
                                 >
                                   <span className="flex h-7 min-w-7 items-center justify-center rounded-md border border-w-line2 bg-w-sand px-1.5 touch:h-9 touch:min-w-9 text-w-2xs font-semibold tabular-nums text-w-text2 hover:border-w-ink/50 hover:text-w-strong">
-                                    +{detail.members.length - 6}
+                                    +{shown.members.length - 6}
                                   </span>
                                 </button>
                               )}
                             />
                           ) : undefined
                         }
-                        items={detail.members.slice(0, 6).map((m) => ({
+                        items={shown.members.slice(0, 6).map((m) => ({
                           key: `${m.member_kind}:${m.member_id}`,
                           label: m.name,
                           actionLabel: `Mention ${m.name}`,
@@ -1574,14 +1579,14 @@ export function ChatPanel({
                         }))}
                       />
                       <ChannelMembersPopover
-                        members={detail.members}
-                        topic={detail.topic}
+                        members={shown.members}
+                        topic={shown.topic}
                         portraits={portraits}
                         onMention={mention}
                         trigger={(
                           <button
                             type="button"
-                            aria-label={`Show all ${detail.members.length} ${detail.members.length === 1 ? "member" : "members"}`}
+                            aria-label={`Show all ${shown.members.length} ${shown.members.length === 1 ? "member" : "members"}`}
                             className={cn(
                               "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-w-line2 bg-w-field/85 px-1.5 touch:h-10 touch:px-2.5 text-w-xs font-semibold tabular-nums text-w-text2 transition-colors hover:border-w-ink/50 hover:bg-w-sand hover:text-w-strong @lg/thread:hidden",
                               FOCUS,
@@ -1589,7 +1594,7 @@ export function ChatPanel({
                             )}
                           >
                             <span className="hidden items-center -space-x-1.5 @sm/thread:flex">
-                              {detail.members.slice(0, 2).map((m) => (
+                              {shown.members.slice(0, 2).map((m) => (
                                 <span key={`${m.member_kind}:${m.member_id}`} className="flex rounded-md border border-w-paper bg-w-paper">
                                   {m.member_kind === "agent" ? (
                                     <AgentAvatar portrait={memberPortrait(m, portraits)} emoji={m.emoji} size={18} soft />
@@ -1600,16 +1605,16 @@ export function ChatPanel({
                               ))}
                             </span>
                             <UsersThree size={13} weight="bold" aria-hidden className="@sm/thread:hidden" />
-                            <span>{detail.members.length}</span>
+                            <span>{shown.members.length}</span>
                           </button>
                         )}
                       />
-                    </>
+                    </span>
                   )}
-                  {detail.kind === "channel" && (
+                  {shown.kind === "channel" && (
                     <EntityPicker
                       ariaLabel="Add to channel"
-                      disabled={!!adding}
+                      disabled={!!adding || !detail}
                       emptyMessage="Everyone is already in this channel."
                       onSelect={(value) => void addMember(value)}
                       agents={agents
@@ -1624,13 +1629,14 @@ export function ChatPanel({
               </header>
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <div ref={channelBody} className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-5 pt-4 *:first:mt-auto">
-                  {visibleMessages.length === 0 && !sending.some((item) => item.targetKey === current) && (readChannel === current || cachedChannel?.messages !== undefined) && (
+                  {!channelLoaded && visibleMessages.length === 0 && <ChatSkeleton rows={4} label="Loading the conversation" />}
+                  {visibleMessages.length === 0 && !sending.some((item) => item.targetKey === current) && channelLoaded && (
                   <ChatStart
                     className="mb-2"
-                    icon={detail.kind === "dm" ? UserCircle : Hash}
-                    title={detail.kind === "dm" ? `Your messages with ${dmTitle(detail)} will show up here` : `#${detail.name} starts here`}
-                    description={detail.kind === "team" ? "The team coordinates here. Your messages reach the team lead, and @mention pulls in a teammate." : detail.kind === "dm" ? "Only the two of you see this chat." : "Type @ below to mention a person or pull an agent in."}
-                    greeting={detail.kind === "dm" ? "Hi!" : "Hi everyone!"}
+                    icon={shown.kind === "dm" ? UserCircle : Hash}
+                    title={shown.kind === "dm" ? `Your messages with ${dmTitle(shown)} will show up here` : `#${shown.name} starts here`}
+                    description={shown.kind === "team" ? "The team coordinates here. Your messages reach the team lead, and @mention pulls in a teammate." : shown.kind === "dm" ? "Only the two of you see this chat." : "Type @ below to mention a person or pull an agent in."}
+                    greeting={shown.kind === "dm" ? "Hi!" : "Hi everyone!"}
                     onSend={(text) => void sendText(text)}
                   />
                 )}
@@ -1714,7 +1720,7 @@ export function ChatPanel({
                           ) : (
                             <>
                               {m.meta?.quote && <QuotedBlock quote={m.meta.quote} />}
-                              <div {...quoteProps(`msg:${channelRef(m.id)}`, `${name}'s message${detail.kind === "dm" ? "" : ` in #${detail.name}`}`, `channel:${m.channel_id}`)}>
+                              <div {...quoteProps(`msg:${channelRef(m.id)}`, `${name}'s message${shown.kind === "dm" ? "" : ` in #${shown.name}`}`, `channel:${m.channel_id}`)}>
                                 <RunCommandContext.Provider value={runnerOf(m)}>
                                   <RichText text={m.body} handles={agentsByHandle} people={peopleByHandle} onOpenAgent={selectAgent} onOpenPerson={openPerson} className="select-text text-w-text" />
                                 </RunCommandContext.Provider>
@@ -1776,7 +1782,7 @@ export function ChatPanel({
               ) : (
                 <div className="px-3 pb-2.5 pt-1 @lg/thread:px-5 @lg/thread:pb-3 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-0.5" {...files.dropProps}>
                   {(trash || trashError) && (
-                    <div role="status" className={cn("mb-2 flex items-center gap-3 rounded-lg border-2 px-3 py-1.5 text-w-sm", trashError ? "border-w-danger/40 bg-w-rose text-w-danger" : "border-w-line2 bg-w-sand text-w-text2")}>
+                    <div role="status" className={cn("mb-2 flex items-center gap-3 rounded-lg border px-3 py-1.5 text-w-sm", trashError ? "border-w-danger/40 bg-w-rose text-w-danger" : "border-w-line2 bg-w-sand text-w-text2")}>
                       <span className="min-w-0 flex-1">{trashError ?? "Message deleted."}</span>
                       {trash ? (
                         <button type="button" onClick={() => setTrash(null)} className="font-semibold text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
@@ -1796,7 +1802,7 @@ export function ChatPanel({
                     <DropHint show={files.dragging} />
                     <form onSubmit={send} className="flex">
                       <VoiceField
-                        key={detail.id}
+                        key={shown.id}
                         composer
                         tools={{
                           start: <AttachButton onFiles={files.add} />,
@@ -1819,13 +1825,13 @@ export function ChatPanel({
                           setEditing(last.id);
                           return true;
                         }}
-                        placeholder={detail.kind === "dm" ? `Message ${dmTitle(detail)}` : `Message #${detail.name}`}
+                        placeholder={shown.kind === "dm" ? `Message ${dmTitle(shown)}` : `Message #${shown.name}`}
                         ariaLabel="Message"
                       />
                     </form>
                   </div>
                   <TypingLine
-                    channelId={detail.id}
+                    channelId={shown.id}
                     replyTo={null}
                     agents={agents}
                     ownerOf={typistOwner}

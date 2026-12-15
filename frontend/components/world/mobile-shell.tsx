@@ -162,7 +162,7 @@ function TabButton({ label, icon: Glyph, image, badge, active, onClick }: { labe
       className={cn("group relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 pt-1.5 outline-hidden", FOCUS, "focus-visible:ring-offset-0")}
     >
       <span className="relative grid h-8 w-12 place-items-center">
-        {active && <motion.span layoutId="tab-mark" transition={SEGMENT_SPRING} aria-hidden className="absolute inset-0 rounded-xl border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))]" />}
+        {active && <motion.span layoutId="tab-mark" layoutDependency={label} transition={SEGMENT_SPRING} aria-hidden className="absolute inset-0 rounded-xl border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))]" />}
         <span className={cn("relative transition-transform duration-150 ease-w-press group-active:scale-90 motion-reduce:transform-none", active ? "text-w-strong" : "text-w-text2")}>
           {image?.url ? <img src={image.url} alt="" className={cn("h-5 w-auto", portraitRendering(image))} /> : <Glyph size={20} weight={active ? "fill" : "duotone"} />}
         </span>

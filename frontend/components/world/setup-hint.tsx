@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, Check, CheckCircle, Copy, Play, Prohibit, Terminal, Wrench } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import { worldApi, type FeatureKey, type FeatureReadiness, type Readiness, type SetupAction, type SetupFix } from "@/lib/world";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHAT_CARD, CHAT_CARD_ACTIONS, CHAT_CARD_ICON, CHAT_CARD_LINK, CHAT_CARD_TEXT, CHAT_CARD_TITLE, FOCUS } from "./styles";
 import { OPEN_TERMINAL_EVENT, RunCommandContext } from "./run-command";
 import { Loaded, SettingsCard } from "./settings-shell";
+import { Shimmer } from "./shimmer";
 
 const FRESH_MS = 15_000;
 export const SETUP_EVENT = "world-setup";
@@ -104,9 +105,9 @@ export function SetupHint({
     <div
       role="note"
       className={cn(
-        "flex items-start gap-3 rounded-lg border-2 text-left",
+        "flex items-start gap-3 rounded-lg border text-left",
         compact ? "p-2.5" : "p-3.5",
-        dark ? "border-white/25 bg-white/10 text-w-onscrim" : "border-dashed border-w-line bg-w-card text-w-text",
+        dark ? "border-white/25 bg-white/10 text-w-onscrim" : "border-w-line2 bg-w-card text-w-text",
         className,
       )}
     >
@@ -209,7 +210,7 @@ async function flip(fix: Extract<SetupFix, { kind: "switch" }>): Promise<void> {
   else if (fix.runner_id) await worldApi.setDeviceAccess(fix.runner_id, fix.setting === "app_control" ? { app_control: true } : { screen_access: true });
 }
 
-function SetupFixRow({ fix }: { fix: SetupFix }) {
+function SetupFixRow({ fix, children }: { fix: SetupFix; children?: ReactNode }) {
   const runner = useContext(RunCommandContext);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string | null>(null);
@@ -229,21 +230,24 @@ function SetupFixRow({ fix }: { fix: SetupFix }) {
       setBusy(false);
     }
   };
+  const failure = problem && <span role="alert" className="mt-1.5 block text-w-xs text-w-danger">{problem}</span>;
   if (fix.kind === "switch") {
     const here = fix.setting !== "slack_capture" || isDesktopApp();
     return (
-      <span className="mt-2 flex flex-wrap items-center gap-2">
-        {here ? (
-          <button type="button" disabled={busy || !!done} onClick={() => void act(() => flip(fix), "Turned on")} className={BTN_PRIMARY_SM}>
-            {done ? <Check size={12} weight="bold" /> : null}
-            {done ?? "Turn on"}
-          </button>
-        ) : (
-          <span className="text-w-xs font-semibold text-w-text2">Open the Loka app on your Mac to turn this on.</span>
-        )}
-        <span className="min-w-0 text-w-xs text-w-muted">{fix.label}</span>
-        {problem && <span role="alert" className="block w-full text-w-xs text-w-danger">{problem}</span>}
-      </span>
+      <>
+        <span className={CHAT_CARD_ACTIONS}>
+          {here ? (
+            <button type="button" title={fix.label} disabled={busy || !!done} onClick={() => void act(() => flip(fix), "Turned on")} className={BTN_PRIMARY_SM}>
+              {done ? <Check size={12} weight="bold" /> : null}
+              {done ?? "Turn on"}
+            </button>
+          ) : (
+            <span className="text-w-xs font-medium text-w-text2">Turn this on in the Loka app on your Mac.</span>
+          )}
+          {children}
+        </span>
+        {failure}
+      </>
     );
   }
   const canRun = !!runner && !fix.interactive;
@@ -257,73 +261,84 @@ function SetupFixRow({ fix }: { fix: SetupFix }) {
     }
   };
   return (
-    <span className="mt-2 block">
-      <span className="flex items-center gap-2 rounded-md border border-w-line2 bg-w-sand/60 px-2 py-1.5">
+    <>
+      <span className="mt-2 flex items-center gap-2 rounded-md border border-w-line bg-w-sand/60 py-1 pl-2.5 pr-1">
         <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-w-xs text-w-strong">{fix.command}</code>
-        <button type="button" onClick={() => void copy()} aria-label={copied ? "Copied" : "Copy command"} title={copied ? "Copied" : "Copy command"} className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted hover:text-w-strong touch:h-9 touch:w-9">
+        <button type="button" onClick={() => void copy()} aria-label={copied ? "Copied" : "Copy command"} title={copied ? "Copied" : "Copy command"} className={cn("grid h-6 w-6 shrink-0 place-items-center rounded-md text-w-muted transition-colors hover:bg-w-paper hover:text-w-strong touch:h-9 touch:w-9", FOCUS)}>
           {copied ? <Check size={13} weight="bold" className="text-w-ok" /> : <Copy size={13} weight="bold" />}
         </button>
       </span>
-      <span className="mt-2 flex flex-wrap items-center gap-2">
+      <span className={CHAT_CARD_ACTIONS}>
         {canRun ? (
-          <button type="button" disabled={busy || !!done} onClick={() => void act(() => runner.run(fix.command, fix.runner_id), "Started")} className={BTN_PRIMARY_SM}>
+          <button type="button" title="The output shows in this chat" disabled={busy || !!done} onClick={() => void act(() => runner.run(fix.command, fix.runner_id), "Started")} className={BTN_PRIMARY_SM}>
             {done ? <Check size={12} weight="bold" /> : <Play size={11} weight="fill" />}
             {done ?? `Run on ${fix.runner}`}
           </button>
         ) : (
-          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent(OPEN_TERMINAL_EVENT))} className={BTN_PRIMARY_SM}>
+          <button type="button" title={fix.interactive ? `It asks you to sign in, so run it in a terminal on ${fix.runner}` : `Run it in a terminal on ${fix.runner}`} onClick={() => window.dispatchEvent(new CustomEvent(OPEN_TERMINAL_EVENT))} className={BTN_PRIMARY_SM}>
             <Terminal size={12} weight="bold" />
             Open terminal
           </button>
         )}
-        <span className="min-w-0 text-w-xs text-w-muted">{canRun ? "The output shows in this chat." : fix.interactive ? `It asks you to sign in, so run it in a terminal on ${fix.runner}.` : `Run it in a terminal on ${fix.runner}.`}</span>
-        {problem && <span role="alert" className="block w-full text-w-xs text-w-danger">{problem}</span>}
+        {children}
       </span>
-    </span>
+      {failure}
+    </>
   );
 }
 
 export function SetupCard({ featureKey }: { featureKey: string }) {
   const readiness = useReadiness();
   const feature = readiness?.features.find((f) => f.key === featureKey) ?? null;
-  if (!readiness) return <span className="my-1 block text-w-xs text-w-muted">Checking setup...</span>;
+  if (!readiness) {
+    return (
+      <span className={CHAT_CARD}>
+        <Shimmer className="text-w-xs text-w-muted">Checking setup</Shimmer>
+      </span>
+    );
+  }
   if (!feature) return <span className="font-mono text-w-xs text-w-muted">setup:{featureKey}</span>;
   if (feature.state === "ready") {
     return (
-      <span className="my-1.5 flex items-start gap-2 rounded-lg border-2 border-w-line2 bg-w-card px-3 py-2 text-w-sm">
-        <CheckCircle size={16} weight="fill" className="mt-0.5 shrink-0 text-w-ok" />
-        <span className="min-w-0">
-          <span className="font-semibold">{feature.label} is ready.</span> <span className="text-w-text2">{feature.reason}</span>
+      <span className={cn(CHAT_CARD, "items-center py-2.5")}>
+        <span aria-hidden className={cn(CHAT_CARD_ICON, "text-w-ok")}>
+          <CheckCircle size={15} weight="fill" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className={CHAT_CARD_TITLE}>{feature.label} is ready</span>
+          <span className={cn(CHAT_CARD_TEXT, "truncate")} title={feature.reason}>{feature.reason}</span>
         </span>
       </span>
     );
   }
   const off = feature.state === "unavailable";
   const Icon = off ? Prohibit : Wrench;
-  return (
-    <span role="group" aria-label={`Set up ${feature.label}`} className="my-1.5 block rounded-lg border-2 border-w-line2 bg-w-card p-3 text-left">
-      <span className="flex items-start gap-2">
-        <Icon size={16} weight="bold" className={cn("mt-0.5 shrink-0", off ? "text-w-muted" : "text-w-warn")} />
-        <span className="min-w-0 flex-1">
-          <span className="block text-w-sm font-semibold text-w-strong">{off ? `${feature.label} is not available here` : `Set up ${feature.label}`}</span>
-          <span className="mt-0.5 block text-w-xs leading-relaxed text-w-text2">{feature.reason}</span>
-          {feature.step && <span className="mt-1 block text-w-xs leading-relaxed">{feature.step}</span>}
-        </span>
-      </span>
-      {!off && feature.fix && <SetupFixRow fix={feature.fix} />}
-      {!off && (
-        <span className="mt-2 flex flex-wrap items-center gap-2">
-          {feature.action && (
-            <button type="button" onClick={() => requestSetup(feature.action as SetupAction)} className={feature.fix ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}>
-              {ACTION_LABEL[feature.action]}
-              <ArrowRight size={12} weight="bold" />
-            </button>
-          )}
-          <button type="button" onClick={refreshReadiness} className="text-w-xs font-semibold text-w-muted hover:text-w-strong">
-            Check again
-          </button>
-        </span>
+  const extra = (
+    <>
+      {feature.action && (
+        <button type="button" onClick={() => requestSetup(feature.action as SetupAction)} className={feature.fix ? BTN_SECONDARY_SM : BTN_PRIMARY_SM}>
+          {ACTION_LABEL[feature.action]}
+          <ArrowRight size={12} weight="bold" />
+        </button>
       )}
+      <button type="button" onClick={refreshReadiness} className={CHAT_CARD_LINK}>
+        Check again
+      </button>
+    </>
+  );
+  return (
+    <span role="group" aria-label={`Set up ${feature.label}`} className={CHAT_CARD}>
+      <span aria-hidden className={cn(CHAT_CARD_ICON, off ? "text-w-muted" : "text-w-warn")}>
+        <Icon size={15} weight="bold" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={CHAT_CARD_TITLE}>{off ? `${feature.label} is not available here` : `Set up ${feature.label}`}</span>
+        <span className={CHAT_CARD_TEXT}>
+          {feature.reason}
+          {feature.step && !feature.fix ? ` ${feature.step}` : ""}
+        </span>
+        {!off && (feature.fix ? <SetupFixRow fix={feature.fix}>{extra}</SetupFixRow> : <span className={CHAT_CARD_ACTIONS}>{extra}</span>)}
+      </span>
     </span>
   );
 }

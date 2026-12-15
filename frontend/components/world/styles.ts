@@ -35,6 +35,7 @@ export const ICON_BTN_MD = `${CHUNKY} grid h-8 w-8 shrink-0 place-items-center b
 export const ICON_BTN = `${CHUNKY} grid h-7 w-7 shrink-0 place-items-center bg-w-card text-w-text hover:bg-w-sand touch:h-10 touch:w-10`;
 
 export const VIEW_BAR = "relative flex h-12 shrink-0 items-center gap-2 border-b border-w-line px-3";
+export const BAR_SEARCH = "w-44 min-w-24 shrink";
 export const SIDEBAR_BAR = "sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 bg-w-paper px-3 shadow-[inset_0_0_0_100vmax_rgb(var(--w-sand)/0.5)]";
 export const TABS =
   "relative flex h-12 shrink-0 items-center gap-1 overflow-x-auto border-b border-w-line bg-w-sand/25 px-3 scrollbar-none [&::-webkit-scrollbar]:hidden [&:has(>[data-glide=tabs])>[aria-selected=true]]:after:bg-transparent";
@@ -80,6 +81,12 @@ export const MEDIA_FRAME_INTERACTIVE =
   `${MEDIA_FRAME} transition-shadow ${EASE} hover:shadow-[0_2px_4px_var(--w-media-shadow-near),0_10px_26px_-6px_var(--w-media-shadow-hover)] hover:after:shadow-[inset_0_0_0_1px_var(--w-media-edge-hover)]`;
 export const ITEM_CARD =
   "rounded-lg border-2 border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-line2))] transition-[transform,translate,border-color,box-shadow,background-color] duration-200 ease-w-out hover:-translate-y-0.5 hover:border-w-ink hover:bg-w-paper hover:shadow-[0_4px_0_rgb(var(--w-ink)/0.85)] active:translate-y-0 active:shadow-[0_1px_0_rgb(var(--w-ink)/0.85)] motion-reduce:transition-colors motion-reduce:hover:translate-y-0";
+export const CHAT_CARD = "my-1.5 flex w-full max-w-[min(100%,32rem)] items-start gap-2.5 rounded-lg border border-w-line2 bg-w-card/95 px-3.5 py-3 text-left shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]";
+export const CHAT_CARD_ICON = "grid h-7 w-7 shrink-0 place-items-center rounded-md border border-w-line bg-w-paper text-w-strong";
+export const CHAT_CARD_TITLE = "block text-w-sm font-semibold leading-snug text-w-strong";
+export const CHAT_CARD_TEXT = "mt-0.5 block text-w-xs leading-relaxed text-w-text2";
+export const CHAT_CARD_ACTIONS = "mt-2.5 flex flex-wrap items-center gap-1.5";
+export const CHAT_CARD_LINK = `inline-flex h-7 items-center rounded-md px-2 text-w-xs font-semibold text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong touch:h-9 ${FOCUS}`;
 export const SECTION_TITLE = "text-w-sm font-semibold text-w-strong";
 export const COUNT = "inline-grid h-5 min-w-5 place-items-center rounded-[0.3rem] bg-w-sand px-1.5 text-w-2xs font-semibold tabular-nums text-w-muted";
 export const UNREAD = "inline-grid h-4.5 min-w-4.5 shrink-0 place-items-center rounded-[0.3rem] bg-w-alert px-1 text-w-3xs font-bold tabular-nums text-w-onalert";

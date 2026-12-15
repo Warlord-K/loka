@@ -86,7 +86,7 @@ export function RepliesButton({
       type="button"
       onClick={onOpen}
       title={names ? `Replies from ${names}` : undefined}
-      className="group/replies -ml-1 mt-1 flex w-[calc(100%+0.25rem)] max-w-xl items-center gap-2 rounded-lg border-2 border-transparent py-1 pl-1 pr-2 text-left text-w-xs transition-[background-color,border-color,box-shadow] duration-150 ease-w-out hover:border-w-line hover:bg-w-card hover:shadow-[0_1px_0_rgb(var(--w-line))] focus-visible:border-w-line focus-visible:bg-w-card focus-visible:outline-hidden"
+      className="group/replies -ml-1 mt-1 flex w-[calc(100%+0.25rem)] max-w-xl items-center gap-2 rounded-lg border border-transparent py-1 pl-1 pr-2 text-left text-w-xs transition-[background-color,border-color,box-shadow] duration-150 ease-w-out hover:border-w-line hover:bg-w-card hover:shadow-[0_1px_0_rgb(var(--w-line))] focus-visible:border-w-line focus-visible:bg-w-card focus-visible:outline-hidden"
     >
       {faces.length > 0 ? (
         <span className="flex shrink-0 -space-x-0.5">
@@ -502,7 +502,7 @@ export function ThreadPanel({
         </InlineError>
       )}
       {trash && (
-        <div role="status" className="mx-4 mb-2 flex items-center gap-3 rounded-lg border-2 border-w-line2 bg-w-sand px-3 py-1.5 text-w-sm text-w-text2">
+        <div role="status" className="mx-4 mb-2 flex items-center gap-3 rounded-lg border border-w-line2 bg-w-sand px-3 py-1.5 text-w-sm text-w-text2">
           <span className="min-w-0 flex-1">Reply deleted.</span>
           <button type="button" onClick={() => setTrash(null)} className="font-semibold text-w-link underline underline-offset-4 transition-[color,text-decoration-color] duration-150 decoration-w-link/30 hover:decoration-w-link">
             Undo
@@ -511,7 +511,7 @@ export function ThreadPanel({
       )}
       {canPost && (
         <div className="shrink-0 px-3 pb-3 pt-1 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-0.5" {...files.dropProps}>
-          <div className="@container/composer relative rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.08)] transition-[border-color,box-shadow] duration-150 ease-w-out has-[textarea:focus]:border-w-ink has-[textarea:focus]:shadow-[0_2px_0_rgb(var(--w-ink))]">
+          <div className="@container/composer relative rounded-xl border border-w-line2 bg-w-paper shadow-[0_1px_2px_rgb(var(--w-ink)/0.06)] transition-[border-color,box-shadow] duration-150 ease-w-out has-[textarea:focus]:border-w-teal has-[textarea:focus]:ring-1 has-[textarea:focus]:ring-w-teal/20">
             {picker.popover}
             {quote && <QuotePreview quote={quote} onClear={() => setQuote(null)} />}
             <PendingStrip pending={files.pending} onRemove={files.remove} onRetry={files.retry} notice={files.notice} />

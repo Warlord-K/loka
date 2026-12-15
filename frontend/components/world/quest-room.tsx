@@ -35,7 +35,7 @@ import { ThoughtMatrix } from "./thought-matrix";
 import { useThinkingPref } from "./live-thinking";
 import { ChatSkeleton } from "./skeleton";
 import { VoiceField } from "./voice-ui";
-import { CollapsibleContent, CollapsibleDisclosure, MENU, WSelect } from "./controls";
+import { CollapsibleContent, CollapsibleDisclosure, MENU, ProgressBar, WSelect } from "./controls";
 import { takeEscape } from "@/lib/escape";
 import { useDraft } from "./drafts";
 import { OpenWorkshop } from "./workbench/open-workshop";
@@ -2561,19 +2561,7 @@ export function QuestRoom({
             )}
           </h3>
           {countedMilestones.length > 0 && (
-            <div
-              role="progressbar"
-              aria-label="Task checklist progress"
-              aria-valuemin={0}
-              aria-valuemax={countedMilestones.length}
-              aria-valuenow={completedMilestones}
-              className="h-1 overflow-hidden rounded-[0.125rem] bg-w-sand"
-            >
-              <span
-                className="block h-full origin-left rounded-[0.125rem] bg-w-ok transition-transform duration-150 ease-w-out motion-reduce:transition-none"
-                style={{ transform: `scaleX(${completedMilestones / countedMilestones.length})` }}
-              />
-            </div>
+            <ProgressBar value={completedMilestones} max={countedMilestones.length} steps={countedMilestones.length} size="sm" fill="bg-w-ok" label="Task checklist progress" valueText={`${completedMilestones} of ${countedMilestones.length} complete`} />
           )}
           {nextMilestone && (
             <p className="mt-2 flex items-center gap-2 rounded-md border border-w-warn/30 bg-w-lemon/55 px-2 py-1.5 text-w-xs text-w-text2">

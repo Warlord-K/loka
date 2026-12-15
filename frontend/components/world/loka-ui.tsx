@@ -35,7 +35,7 @@ import { RichText } from "./chat-kit";
 import { Shell } from "./places-ui";
 import { DISTRICTS } from "./districts";
 import { lookOfNpc, staffOf } from "./regions";
-import { CollapsibleDisclosure, Segmented } from "./controls";
+import { CollapsibleDisclosure, ProgressBar, Segmented } from "./controls";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, ITEM_CARD, PILL_NEUTRAL } from "./styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton } from "./toast-kit";
 import { SettingsCard, SettingsGroup, SettingsRow, Switch, ListEmpty } from "./settings-shell";
@@ -871,9 +871,7 @@ function ProgressView({ progress, meId, onChange }: { progress: Progress; meId: 
             <span className="tabular-nums">{progress.xp} xp</span>
             <span className="ml-auto tabular-nums">{progress.next_level_xp - progress.xp} xp to level {progress.level + 1}</span>
           </p>
-          <div className="mt-2 h-2.5 overflow-hidden rounded-[0.1875rem] border-[1.5px] border-w-ink bg-w-field p-px" role="progressbar" aria-valuemin={0} aria-valuemax={span} aria-valuenow={into} aria-label="Progress to the next level">
-            <div className="h-full rounded-[1px] bg-w-teal bg-[repeating-linear-gradient(90deg,transparent_0_5px,rgb(var(--w-ink)/0.18)_5px_6px)] transition-[width] duration-500 motion-reduce:transition-none" style={{ width: `${(into / span) * 100}%` }} />
-          </div>
+          <ProgressBar value={into} max={span} label="Progress to the next level" valueText={`${into} of ${span} xp`} className="mt-2" />
           <p className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-w-sm text-w-text2">
             <span className="flex items-center gap-1.5">
               <Fire size={14} weight="fill" className={progress.streak_alive ? "text-w-warn" : "text-w-faint"} />

@@ -1404,7 +1404,7 @@ function TabButton({
         over && "shadow-[inset_2px_0_0_rgb(var(--w-term-focus))]",
       )}
     >
-      {active && <motion.span layoutId="term-tab-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-term-raise" />}
+      {active && <motion.span layoutId="term-tab-pill" layoutDependency={tab.id} transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-term-raise" />}
       {renaming ? (
         <input
           ref={field}

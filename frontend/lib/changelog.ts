@@ -7,10 +7,13 @@ export type ChangelogEntry = {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-15",
-    title: "Choose your terminal font and Cmd W closes the tab in front",
+    title: "Terminal font picker, Cmd W closes tabs, and a new welcome guide",
     items: [
-      "**Terminal font**: choose an installed monospace font in Settings > Terminal. The change applies across the Terminal tab, Workshop and canvases while your shells keep running.",
+      "**Terminal font**: choose an installed monospace font in Settings > Terminal. The change applies across the Terminal tab, Folders and workspaces while your shells keep running.",
       "**Cmd W closes the tab in front**: it closes the focused tab or split instead of hiding the whole window, and falls back to closing the window only when no tab can close.",
+      "**A new Welcome to Loka guide**: the welcome page in Pages shows how Loka works in three steps and has cards that open each part of the app. Home puts it first in Getting started, which counts setup as your first step and adds building your team.",
+      "Headers in Tasks, Agents, Lists, Pages and Workspaces fold to icons in narrow split views instead of overflowing, search fields share one compact size, empty screens stay put as you resize, and agent cards show a Message button.",
+      "Condition waits and scheduled scripts finish and clean up without leaving stuck runs behind, stopping a single check keeps the wait polling, and running counts show only real agent work.",
     ],
   },
   {

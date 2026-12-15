@@ -834,12 +834,22 @@ impl WorldStore {
     }
 
     pub async fn active_task_runs(&self, agent_id: Uuid) -> Result<i64> {
-        Ok(sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM session_runs WHERE agent_id = $1 AND kind <> 'turn' AND status IN ('queued', 'running')",
-        )
+        Ok(sqlx::query_scalar::<_, i64>(&format!(
+            "SELECT COUNT(*) FROM session_runs WHERE agent_id = $1 AND kind <> 'turn' AND {} AND status IN ('queued', 'running')",
+            agent_run_kind_sql(""),
+        ))
         .bind(agent_id)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    pub(super) async fn settle_stopped_check(&self, run_id: Uuid, kind: &str, reason: &str) -> Result<()> {
+        if kind == crate::script_schedules::KIND {
+            self.settle_script_schedule(run_id, &crate::script_schedules::ScriptResult::failed(reason.to_string())).await?;
+        } else if kind == crate::conditional_schedules::CHECK_RUN_KIND {
+            self.settle_conditional_schedule(run_id, &crate::conditional_schedules::CheckOutcome::failed(reason.to_string())).await?;
+        }
+        Ok(())
     }
 
     pub async fn set_run_checkpoint(&self, run_id: Uuid, checkpoint: Option<&str>) -> Result<()> {
@@ -946,17 +956,17 @@ impl WorldStore {
         if session.is_none() {
             return Ok(false);
         }
-        let withdrawn = sqlx::query_scalar::<_, Option<Uuid>>(
+        let withdrawn = sqlx::query_as::<_, (Option<Uuid>, String)>(
             "UPDATE session_runs SET status = 'cancelled', finished_at = NOW(), waiting_for = NULL, stop_requested_by = $2, error = $3
              WHERE id = $1 AND status = 'queued' AND kind <> 'turn'
-             RETURNING runner_id",
+             RETURNING runner_id, kind",
         )
         .bind(run_id)
         .bind(by)
         .bind(withdrawn_note(by))
         .fetch_optional(&mut *tx)
         .await?;
-        let Some(runner_id) = withdrawn else {
+        let Some((runner_id, kind)) = withdrawn else {
             return Ok(false);
         };
         sqlx::query(
@@ -980,8 +990,14 @@ impl WorldStore {
         .execute(&mut *tx)
         .await?;
         notify_run_channels(&mut tx, run_id, runner_id).await?;
-        crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, &withdrawn_note(by)).await?;
+        let note = withdrawn_note(by);
+        if !is_internal_check_kind(&kind) {
+            crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, &note).await?;
+        }
         tx.commit().await?;
+        if is_internal_check_kind(&kind) {
+            self.settle_stopped_check(run_id, &kind, &note).await?;
+        }
         crate::withdraw::announce_stopped(&self.pool, &crate::withdraw::StoppedWork { runs: vec![run_id], ..Default::default() }).await;
         Ok(true)
     }

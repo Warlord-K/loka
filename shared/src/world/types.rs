@@ -625,6 +625,24 @@ pub fn followup_ready_sql(run: &str) -> String {
     )
 }
 
+pub const INTERNAL_CHECK_RUN_KINDS: &[&str] = &[
+    crate::script_schedules::KIND,
+    crate::conditional_schedules::CHECK_RUN_KIND,
+];
+
+pub const INTERNAL_CHECK_RUN_KINDS_SQL: &str = "('script', 'check')";
+
+pub fn is_internal_check_kind(kind: &str) -> bool {
+    INTERNAL_CHECK_RUN_KINDS.contains(&kind)
+}
+
+pub fn agent_run_kind_sql(alias: &str) -> String {
+    if alias.is_empty() {
+        format!("kind NOT IN {INTERNAL_CHECK_RUN_KINDS_SQL}")
+    } else {
+        format!("{alias}.kind NOT IN {INTERNAL_CHECK_RUN_KINDS_SQL}")
+    }
+}
 pub(super) const WRITER_KINDS_SQL: &str = "('task', 'followup', 'publish')";
 
 pub(super) fn shares_folder_sql(held: &str, session: &str) -> String {

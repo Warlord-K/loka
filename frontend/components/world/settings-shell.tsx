@@ -269,7 +269,7 @@ export function SettingsShell({
                           on ? "font-semibold text-w-strong" : "nav-off font-medium text-w-text2 hover:text-w-text",
                         )}
                       >
-                        {on && <motion.span layoutId="settings-nav-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-lg bg-w-paper ring-1 ring-inset ring-w-line2" />}
+                        {on && <motion.span layoutId="settings-nav-pill" layoutDependency={item.id} transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-lg bg-w-paper ring-1 ring-inset ring-w-line2" />}
                         <item.icon size={16} weight={on ? "duotone" : "bold"} className={cn("shrink-0", on ? "text-w-link" : "text-w-muted")} />
                         <span className="min-w-0 flex-1 truncate">{item.label}</span>
                         {item.badge}
@@ -286,7 +286,7 @@ export function SettingsShell({
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className={cn(VIEW_BAR, "gap-2.5 bg-w-paper pl-4 pr-3 @2xl:pl-8")}>
+        <header className={cn(VIEW_BAR, "gap-2.5 bg-w-paper pl-4 pr-3 @2xl:pl-8", level === "menu" && "group-data-tabs/app:@max-2xl:hidden")}>
           {level === "page" && (
             <button type="button" onClick={backToMenu} aria-label={`Back to ${title}`} className={cn("-ml-2 grid h-10 w-10 shrink-0 place-items-center rounded-lg text-w-text transition-colors hover:bg-w-sand active:bg-w-sand @2xl:hidden", FOCUS, "focus-visible:ring-offset-0")}>
               <CaretLeft size={18} weight="bold" />
@@ -312,19 +312,19 @@ export function SettingsShell({
 
         {level === "menu" && (
           <div key="menu" className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto @2xl:hidden", moved && "motion-safe:animate-w-pop-in")} aria-label={`${title} sections`}>
-            <div className="px-4 pb-2 pt-4">
-              <label className={cn("flex h-10 cursor-text items-center gap-2 px-3", FIELD, FIELD_FOCUS_WITHIN)}>
-                <MagnifyingGlass size={16} weight="bold" className="shrink-0 text-w-muted" />
+            <div className="sticky top-0 z-10 mx-auto w-full max-w-2xl bg-w-paper px-4 pb-1 pt-4">
+              <label className={cn("flex h-8 w-full cursor-text items-center gap-2 px-2.5 touch:h-10", FIELD, FIELD_FOCUS_WITHIN)}>
+                <MagnifyingGlass size={14} weight="bold" className="shrink-0 text-w-muted" />
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search"
+                  placeholder={`Search ${title.toLowerCase()}`}
                   aria-label={`Search ${title.toLowerCase()} sections`}
-                  className="h-full min-w-0 flex-1 bg-transparent text-w-base text-w-text outline-hidden placeholder:text-w-muted"
+                  className="h-full min-w-0 flex-1 bg-transparent text-w-sm text-w-text outline-hidden placeholder:text-w-muted touch:text-w-base"
                 />
               </label>
             </div>
-            <div className="space-y-5 px-4 pb-8 pt-4">
+            <div className="mx-auto w-full max-w-2xl space-y-5 px-4 pb-8 pt-3">
               {groups.length === 0 && <ListEmpty search>Nothing matches.</ListEmpty>}
               {groups.map((group) => (
                 <section key={group.name}>
@@ -338,12 +338,12 @@ export function SettingsShell({
                             openPage(item.id);
                             setQuery("");
                           }}
-                          className={cn("flex min-h-13 w-full items-center gap-3 px-3 py-2 text-left transition-colors duration-100 active:bg-w-sand", FOCUS, "focus-visible:ring-inset focus-visible:ring-offset-0")}
+                          className={cn("flex min-h-11 w-full items-center gap-3 px-3 py-1.5 text-left transition-colors duration-100 hover:bg-w-sand/60 active:bg-w-sand touch:min-h-13 touch:py-2", FOCUS, "focus-visible:ring-inset focus-visible:ring-offset-0")}
                         >
                           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-w-sand text-w-link">
                             <item.icon size={17} weight="duotone" />
                           </span>
-                          <span className="min-w-0 flex-1 truncate text-w-base font-medium text-w-text">{item.label}</span>
+                          <span className="min-w-0 flex-1 truncate text-w-sm font-medium text-w-text touch:text-w-base">{item.label}</span>
                           {item.badge}
                           <CaretRight size={14} weight="bold" className="shrink-0 text-w-faint" />
                         </button>
@@ -606,10 +606,40 @@ export function EmptyState({
   );
 }
 
+const EMPTY_TOP = 0.24;
+const EMPTY_EDGE = 24;
+const EMPTY_FRAME = "[data-companion-body],[role=dialog],[role=region]";
+
 export function EmptyStage({ children, className }: { children: React.ReactNode; className?: string }) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const body = bodyRef.current;
+    if (!stage || !body) return;
+    const frame = stage.parentElement?.closest<HTMLElement>(EMPTY_FRAME) ?? stage;
+    let last = -1;
+    const place = () => {
+      const f = frame.getBoundingClientRect();
+      const s = stage.getBoundingClientRect();
+      if (!s.height) return;
+      const wanted = f.top + f.height * EMPTY_TOP - s.top;
+      const room = s.height - body.offsetHeight - EMPTY_EDGE;
+      const top = Math.round(Math.max(EMPTY_EDGE, Math.min(wanted, room)));
+      if (top === last) return;
+      last = top;
+      stage.style.setProperty("--empty-top", `${top}px`);
+    };
+    const observer = new ResizeObserver(place);
+    observer.observe(stage, { box: "border-box" });
+    observer.observe(body);
+    if (frame !== stage) observer.observe(frame);
+    place();
+    return () => observer.disconnect();
+  }, []);
   return (
-    <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-8 sm:pb-14 [@media(max-height:560px)]:py-5", className)}>
-      <div className="my-auto flex w-full flex-col items-center justify-center">
+    <div ref={stageRef} className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-6 pt-[var(--empty-top,2rem)]", className)}>
+      <div ref={bodyRef} className="flex w-full flex-col items-center">
         {children}
       </div>
     </div>

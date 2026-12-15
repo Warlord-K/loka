@@ -229,6 +229,7 @@ export function AvatarPickerModal({
                             {on && (
                               <motion.span
                                 layoutId="avatar-tab-pill"
+                                layoutDependency={item.id}
                                 transition={SEGMENT_SPRING}
                                 aria-hidden
                                 className={cn(SEGMENT_ON, "absolute inset-0 -z-10 rounded-md")}

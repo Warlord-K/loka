@@ -398,7 +398,9 @@ impl WorldStore {
     }
 
     async fn quest_sessions_for(&self, task_ids: &[Uuid]) -> Result<Vec<SessionBrief>> {
-        Ok(sqlx::query_as::<_, SessionBrief>(
+        let agent_kind_r = crate::world::agent_run_kind_sql("r");
+        let internal = crate::world::INTERNAL_CHECK_RUN_KINDS_SQL;
+        Ok(sqlx::query_as::<_, SessionBrief>(&format!(
             "SELECT s.id, s.agent_id, s.role, s.backend, s.model, s.status, s.task_id, t.title AS task_title,
                     COALESCE(s.title, t.title) AS title, s.summary,
                     u.cost_usd, u.tokens, u.input_tokens, u.cached_input_tokens, u.runs, u.running,
@@ -410,13 +412,14 @@ impl WorldStore {
                         COALESCE(SUM(r.input_tokens + r.cached_input_tokens + r.output_tokens), 0)::int8 AS tokens,
                         COALESCE(SUM(r.input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS input_tokens,
                         COALESCE(SUM(r.cached_input_tokens) FILTER (WHERE r.cache_usage_measured), 0)::int8 AS cached_input_tokens,
-                        COUNT(*)::int8 AS runs,
-                        COALESCE(BOOL_OR(r.status IN ('queued', 'running')), false) AS running
+                        COUNT(*) FILTER (WHERE {agent_kind_r})::int8 AS runs,
+                        COALESCE(BOOL_OR(r.status IN ('queued', 'running') AND {agent_kind_r}), false) AS running
                  FROM session_runs r WHERE r.session_id = s.id
              ) u ON TRUE
              WHERE s.task_id = ANY($1)
+               AND s.role NOT IN {internal}
              ORDER BY s.created_at",
-        )
+        ))
         .bind(task_ids)
         .fetch_all(self.pool())
         .await?)

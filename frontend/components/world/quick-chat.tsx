@@ -21,8 +21,8 @@ import { useEscape } from "./panels";
 import { QuotedBlock, QuotePreview, quoteProps, useQuote, type MessageQuote } from "./quote";
 import { RelativeTime } from "./relative-time";
 import { InlineError } from "./error-ui";
-import { EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
-import { BTN_SECONDARY_SM, CHUNKY, FOCUS, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, SIDEBAR_BAR, VIEW_BAR, WINDOW } from "./styles";
+import { EmptyStage, EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
+import { BTN_SECONDARY_SM, CHAT_CARD, CHAT_CARD_ICON, CHAT_CARD_TEXT, CHAT_CARD_TITLE, CHUNKY, FOCUS, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, SIDEBAR_BAR, VIEW_BAR, WINDOW } from "./styles";
 import { ChatSkeleton } from "./skeleton";
 import { attachesByDefault } from "@/lib/terminal-context";
 import { ChatStart } from "./chat-start";
@@ -773,9 +773,9 @@ function Conversation({
           />
         )}
         {!sessionId && agents.length === 0 && (
-          <div className="my-auto grid place-items-center px-4">
+          <EmptyStage>
             <EmptyState size="lg" icon={Lightning} title="No agents to chat with yet" description="Create an agent in Agents first, then come back here for a quick side conversation." docs={{ slug: "agents", label: "How agents work" }} />
-          </div>
+          </EmptyStage>
         )}
         {sessionId && !chat && (
           loadFailed ? <p className="px-4 text-w-sm text-w-muted">Could not load this chat.</p> : <ChatSkeleton rows={3} label="Loading the chat" />
@@ -1067,14 +1067,16 @@ function QuickRow({
 
 export function MemoryOffer({ line, answered, busy, onAnswer }: { line: string; answered: string | null; busy: boolean; onAnswer: (choice: string) => void }) {
   return (
-    <div className="mt-1 rounded-lg border-2 border-dashed border-w-line2 bg-w-sand/40 px-3 py-2">
-      <p className="flex items-center gap-1.5 text-w-xs font-semibold text-w-muted">
-        <BookmarkSimple size={13} weight="bold" />
-        {answered === "kept" ? "Remembered" : answered === "skipped" ? "Not kept" : "Remember this?"}
-      </p>
-      <p className="mt-1 select-text text-w-sm text-w-text">{line}</p>
-      {!answered && !busy && <AskChoices choices={[QUICK_KEEP, QUICK_SKIP]} answered={false} onAnswer={onAnswer} />}
-      {busy && !answered && <Shimmer className="mt-2 block text-w-xs">Saving</Shimmer>}
+    <div className={cn(CHAT_CARD, "mt-1")}>
+      <span aria-hidden className={cn(CHAT_CARD_ICON, answered === "kept" ? "text-w-ok" : "text-w-muted")}>
+        <BookmarkSimple size={14} weight={answered === "kept" ? "fill" : "bold"} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className={CHAT_CARD_TITLE}>{answered === "kept" ? "Remembered" : answered === "skipped" ? "Not kept" : "Remember this?"}</p>
+        <p className={cn(CHAT_CARD_TEXT, "select-text")}>{line}</p>
+        {!answered && !busy && <AskChoices choices={[QUICK_KEEP, QUICK_SKIP]} answered={false} divided={false} onAnswer={onAnswer} />}
+        {busy && !answered && <Shimmer className="mt-2 block text-w-xs">Saving</Shimmer>}
+      </div>
     </div>
   );
 }

@@ -326,7 +326,7 @@ impl WorldStore {
 
     pub async fn settle_script_schedule(&self, run_id: Uuid, result: &ScriptResult) -> Result<Option<(ScriptSpec, ScriptDecision)>> {
         let has_custom_condition = sqlx::query_scalar::<_, bool>(
-            "SELECT condition IS NOT NULL FROM schedules WHERE run_id = $1 AND kind = 'script'",
+            "SELECT condition IS NOT NULL OR target_session_id IS NOT NULL FROM schedules WHERE run_id = $1 AND kind = 'script'",
         )
         .bind(run_id)
         .fetch_optional(self.pool())
@@ -365,6 +365,14 @@ impl WorldStore {
         .fetch_optional(&mut *tx)
         .await?;
         let Some((schedule_id, agent_id, name, prompt, raw_script, previous_hash)) = row else {
+            sqlx::query(
+                "UPDATE agent_sessions SET status = 'archived', updated_at = NOW()
+                 WHERE id = (SELECT session_id FROM session_runs WHERE id = $1) AND role IN ('script', 'check')",
+            )
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
             return Ok(None);
         };
         let spec: ScriptSpec = serde_json::from_value(raw_script)?;

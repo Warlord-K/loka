@@ -686,7 +686,10 @@ impl Ctx<'_> {
         let active: Vec<Value> = room
             .runs
             .iter()
-            .filter(|r| matches!(r.run.status.as_str(), "queued" | "running"))
+            .filter(|r| {
+                matches!(r.run.status.as_str(), "queued" | "running")
+                    && !loka_shared::world::is_internal_check_kind(&r.run.kind)
+            })
             .map(|r| json!({ "id": r.run.id, "kind": r.run.kind, "status": r.run.status, "waiting_for": r.waiting_for, "started_at": r.run.started_at }))
             .collect();
         let cost: f64 = room.runs.iter().map(|r| r.run.cost_usd).sum();

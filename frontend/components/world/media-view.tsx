@@ -236,8 +236,10 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
   const buttonRef = useRef<HTMLButtonElement>(null);
   const near = useNearViewport(buttonRef);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  const [shown, setShown] = useState(false);
   const measure = (el: HTMLImageElement | null) => {
     if (!el?.complete || !el.naturalWidth) return;
+    setShown(true);
     const rect = el.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       setBox((prev) =>
@@ -258,7 +260,7 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
         className={cn("inline-block max-w-full cursor-zoom-in align-top outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal", MEDIA_FRAME_INTERACTIVE)}
       >
         {near || !box ? (
-          <img src={src} alt={alt} loading="lazy" decoding="async" ref={measure} onLoad={(e) => measure(e.currentTarget)} className={cn("block max-h-80 w-auto max-w-full object-contain", className)} />
+          <img src={src} alt={alt} loading="lazy" decoding="async" ref={measure} onLoad={(e) => measure(e.currentTarget)} className={cn("block max-h-80 w-auto max-w-full object-contain", shown ? "animate-w-fade" : "opacity-0", className)} />
         ) : (
           <span aria-hidden className={cn("block h-full w-full bg-w-sand/40", className)} />
         )}
@@ -325,10 +327,7 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
           decoding="async"
           onLoad={(e) => measure(e.currentTarget)}
           ref={measure}
-          className={cn(
-            "block h-full w-full object-contain transition-opacity duration-300 ease-w-out",
-            loaded ? "opacity-100" : "opacity-0",
-          )}
+          className={cn("block h-full w-full object-contain", loaded ? "animate-w-fade" : "opacity-0")}
         />
       )}
     </button>
@@ -409,7 +408,7 @@ export function MediaGrid({ items, collapsed }: { items: Attachment[]; collapsed
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          className="mt-1.5 flex items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-field px-2 py-1 text-w-xs text-w-muted hover:text-w-text"
+          className="mt-1.5 flex h-8 items-center gap-2 rounded-lg border border-w-line2 bg-w-card px-2 text-w-xs font-medium text-w-muted transition-colors hover:bg-w-sand hover:text-w-text"
         >
           {!open && (
             <span className="flex -space-x-2">

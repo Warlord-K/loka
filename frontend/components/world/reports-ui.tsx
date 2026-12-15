@@ -19,7 +19,9 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { ArrowsOut, ArrowCounterClockwise, ArrowRight, SquaresFour, Student, GraduationCap, ArrowLeft, CaretDown, CaretRight, Check, ClockCounterClockwise, FileText, Folder, FolderOpen, Globe, Link as LinkIcon, ListBullets, Lock, Code, Copy, DownloadSimple, PencilSimple, Plus, Trash, Clock, Files, FolderSimple, Hash, Notebook, PushPinSimple, UserCircle, UsersThree, type Icon as PhosphorIcon, Phone } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { useTabTitle } from "./tab-title";
-import { WindowHeader, EmptyState, GHOST_ICON_BTN, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
+import { WelcomeFrame } from "./welcome-guide";
+import { isWelcomePage } from "@/lib/welcome";
+import { WindowHeader, EmptyStage, EmptyState, GHOST_ICON_BTN, ListEmpty, SidebarEdgeToggle } from "./settings-shell";
 import { CollapsibleContent } from "./controls";
 import { AgentFace } from "./channel-ui";
 import { KeyHints, isMac } from "./keycap";
@@ -55,7 +57,7 @@ import { PageShare } from "./page-share";
 import { FilterField } from "./filter-field";
 import { RelativeTime } from "./relative-time";
 import { ScopeToggle, setEveryone, useEveryone } from "./scope";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, LIFT, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW, VIEW_BAR, SIDEBAR_BAR } from "./styles";
+import { BAR_SEARCH, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, COUNT, EASE, FOCUS, ICON_BTN, LIFT, NAV_GLIDE, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, PILL_INFO, PILL_NEUTRAL, SIDEBAR, WINDOW, VIEW_BAR, SIDEBAR_BAR } from "./styles";
 import Glide from "./glide";
 import { Shimmer } from "./work-ui";
 import { scrollWithin } from "@/lib/scroll";
@@ -312,10 +314,10 @@ function FolderRow({ node, depth, scope, open, onToggle, onPick }: { node: Folde
 
 function ScopeButton({ active, onClick, icon: ScopeIcon, label, count }: { active: boolean; onClick: () => void; icon: PhosphorIcon; label: string; count: number }) {
   return (
-    <button type="button" onClick={onClick} aria-current={active ? "page" : undefined} className={cn(NAV_ITEM, active ? NAV_ON : NAV_OFF)}>
+    <button type="button" onClick={onClick} aria-current={active ? "page" : undefined} className={cn(NAV_ITEM, "@max-2xl/lib:h-8 @max-2xl/lib:w-auto @max-2xl/lib:max-w-full @max-2xl/lib:gap-2 @max-2xl/lib:py-0", active ? NAV_ON : NAV_OFF)}>
       <ScopeIcon size={16} weight={active ? "fill" : "regular"} className={cn("shrink-0", active ? "text-w-link" : "text-w-muted")} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="text-w-2xs font-normal tabular-nums text-w-muted">{count}</span>
+      <span className="text-w-2xs font-normal tabular-nums text-w-muted @max-2xl/lib:pl-1">{count}</span>
     </button>
   );
 }
@@ -1694,7 +1696,7 @@ export function ReportsPanel({
   const firstLoadFailed = all === null && listError;
   const sidebar = firstLoadFailed ? null : (
     <nav aria-label={collection === "workspaces" ? "Workspace folders" : "Page folders"}>
-      <div className="space-y-0.5">
+      <div className="space-y-0.5 @max-2xl/lib:flex @max-2xl/lib:flex-wrap @max-2xl/lib:gap-1.5 @max-2xl/lib:space-y-0">
         <ScopeButton active={scope.kind === "all"} onClick={() => setScope({ kind: "all" })} icon={Files} label={collection === "workspaces" ? "All workspaces" : "All pages"} count={visible.length} />
         {visible.some((r) => r.pinned) && (
           <ScopeButton active={scope.kind === "pinned"} onClick={() => setScope({ kind: "pinned" })} icon={PushPinSimple} label="Pinned" count={visible.filter((r) => r.pinned).length} />
@@ -2075,9 +2077,10 @@ export function ReportsPanel({
   );
 
   const pageChrome = !pane && Boolean(report && detail && report.kind === "doc" && !report.practice && mode === "read" && collection === "reports" && selected);
+  const welcomeGuide = Boolean(report && detail && isWelcomePage(report) && !revision && !htmlPage && mode !== "history");
   const reader = report && (
     <div key={`${report.id}:${revision?.revision ?? "live"}`} className={cn("mx-auto flex w-full max-w-6xl gap-12 px-5 pb-20 motion-safe:animate-w-rise @xl/reader:px-10 @4xl/reader:px-14", pageChrome ? "pt-1" : "pt-5 @xl/reader:pt-6")}>
-      <article className={cn("mx-auto min-w-0 flex-1", !htmlPage && "max-w-[72ch]")}>
+      <article className={cn("mx-auto min-w-0 flex-1", !htmlPage && (welcomeGuide ? "max-w-5xl" : "max-w-[72ch]"))}>
         <header className="mb-8">
           {practice.error && (
             <p role="alert" className="mb-2 text-w-sm text-w-danger">
@@ -2180,8 +2183,8 @@ export function ReportsPanel({
               {error}
             </p>
           )}
-          <h2 className="text-w-2xl font-bold leading-tight tracking-[-0.02em] text-w-strong @xl/reader:text-w-3xl">{revision ? revision.title : report.title}</h2>
-          <dl className="mt-5 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 border-b border-w-line pb-5 @xl/reader:grid-cols-[9rem_minmax(0,1fr)]">
+          <h2 className={cn("text-w-2xl font-bold leading-tight tracking-[-0.02em] text-w-strong @xl/reader:text-w-3xl", welcomeGuide && "sr-only")}>{revision ? revision.title : report.title}</h2>
+          <dl className={cn("mt-5 grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 border-b border-w-line pb-5 @xl/reader:grid-cols-[9rem_minmax(0,1fr)]", welcomeGuide && "hidden")}>
             <Property icon={UserCircle} label="Author">{author(report.author_agent_id, report.author_user_id)}</Property>
             <Property icon={Clock} label="Updated">
               <RelativeTime at={report.updated_at} />
@@ -2275,7 +2278,7 @@ export function ReportsPanel({
             {revision && <p className="mt-2 text-w-xs text-w-warn">Showing revision {revision.revision} from {new Date(revision.created_at).toLocaleString()}.</p>}
           </section>
         )}
-        {headings.length > 2 && (
+        {headings.length > 2 && !welcomeGuide && (
           <div className="mb-5 @4xl/reader:hidden">
             <button type="button" onClick={() => setTocOpen((v) => !v)} aria-expanded={tocOpen} className="flex items-center gap-1.5 text-w-sm font-semibold text-w-text2 hover:text-w-strong">
               <ListBullets size={14} weight="bold" /> Contents
@@ -2295,6 +2298,7 @@ export function ReportsPanel({
             </div>
           )
         ) : (
+        <WelcomeFrame on={welcomeGuide} agent={reportAuthor ?? null}>
         <div
           className={PROSE}
           onDoubleClick={(e) => {
@@ -2320,6 +2324,7 @@ export function ReportsPanel({
             )
           )}
         </div>
+        </WelcomeFrame>
         )}
         {typeof document !== "undefined" &&
           createPortal(
@@ -2356,7 +2361,7 @@ export function ReportsPanel({
           </footer>
         )}
       </article>
-      <aside className="sticky top-6 hidden max-h-[calc(100vh-12rem)] w-56 shrink-0 self-start overflow-y-auto pt-12 @4xl/reader:block">
+      <aside className={cn("sticky top-6 hidden max-h-[calc(100vh-12rem)] w-56 shrink-0 self-start overflow-y-auto pt-12", !welcomeGuide && "@4xl/reader:block")}>
         {toc}
         <LinkList title={`Linked from (${detail.backlinks.length})`} items={detail.backlinks} onOpen={(linked) => requestSelection({ id: linked.id, collection: reportCollection(linked) })} />
         {detail.backlinks.length === 0 && (
@@ -2393,14 +2398,14 @@ export function ReportsPanel({
     </button>
   ) : null;
   const createAction = emptyCreateShown ? null : canWrite && collection === "workspaces" ? (
-    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @2xl/lib:@lg/reader:w-auto @2xl/lib:@lg/reader:px-3!")} aria-label="New workspace" title="New workspace">
+    <button type="button" disabled={creatingWorkspace} onClick={() => void newWorkspace()} className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg/lib:@max-2xl/lib:w-auto @lg/lib:@max-2xl/lib:px-3! @2xl/lib:@lg/reader:w-auto @2xl/lib:@lg/reader:px-3!")} aria-label="New workspace" title="New workspace">
       <Plus size={14} weight="bold" />
-      <span className="sr-only @2xl/lib:@lg/reader:not-sr-only">{creatingWorkspace ? "Creating" : "New workspace"}</span>
+      <span className="sr-only @lg/lib:@max-2xl/lib:not-sr-only @2xl/lib:@lg/reader:not-sr-only">{creatingWorkspace ? "Creating" : "New workspace"}</span>
     </button>
   ) : canWrite && collection === "reports" ? (
-    <button type="button" onClick={() => startNew()} className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @2xl/lib:@md/reader:w-auto @2xl/lib:@md/reader:px-3!")} aria-label="New page" title="New page">
+    <button type="button" onClick={() => startNew()} className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg/lib:@max-2xl/lib:w-auto @lg/lib:@max-2xl/lib:px-3! @2xl/lib:@md/reader:w-auto @2xl/lib:@md/reader:px-3!")} aria-label="New page" title="New page">
       <Plus size={14} weight="bold" />
-      <span className="sr-only @2xl/lib:@md/reader:not-sr-only">New page</span>
+      <span className="sr-only @lg/lib:@max-2xl/lib:not-sr-only @2xl/lib:@md/reader:not-sr-only">New page</span>
     </button>
   ) : null;
   const workspaceActions = workspace ? (
@@ -2514,7 +2519,7 @@ export function ReportsPanel({
                   setSearching(Boolean(value.trim()));
                 }}
                 placeholder={collection === "workspaces" ? "Search workspaces" : "Search pages"}
-                className="min-w-36 max-w-64 flex-1 @2xl:max-w-none"
+                className={cn(BAR_SEARCH, "@2xl:w-auto @2xl:flex-1")}
                 findTarget={!readerOpen}
                 onEnter={() => shown[0] && requestSelection({ id: shown[0].id })}
                 onArrowDown={() => listRef.current?.querySelector<HTMLButtonElement>("button[data-report]")?.focus()}
@@ -2522,7 +2527,7 @@ export function ReportsPanel({
             )}
             {!pane && !canvasChrome && !pageChrome && (
               <div className="ml-auto hidden shrink-0 items-center gap-2 group-data-tabs/app:flex @2xl:hidden!">
-                <ScopeToggle others={othersCount} labelClassName="sr-only" />
+                <ScopeToggle others={othersCount} labelClassName="sr-only @xl/lib:not-sr-only" />
                 {createAction}
               </div>
             )}
@@ -2563,7 +2568,7 @@ export function ReportsPanel({
                 <>
                   {readerOpen && backButton}
                   <div className="ml-auto flex items-center gap-2">
-                    <ScopeToggle others={othersCount} labelClassName="sr-only @2xl/lib:@3xl/reader:not-sr-only" />
+                    <ScopeToggle others={othersCount} labelClassName="sr-only @2xl/reader:not-sr-only" />
                     {createAction}
                     {readerOpen && sideToggle}
                   </div>
@@ -2640,11 +2645,11 @@ export function ReportsPanel({
           ) : !selected && all === null && !listError && lastLibraryEmpty[collection] !== true ? (
             collection === "workspaces" ? <WorkspaceSkeleton label="Opening the library" /> : <PageSkeleton label="Opening the library" />
           ) : !selected && all === null && listError ? (
-            <div className="flex min-h-full flex-col items-center justify-center px-5 py-8 @2xl/reader:pb-14">
+            <EmptyStage className="h-full">
               <ErrorState size="lg" title={`Your ${collection === "workspaces" ? "workspaces" : "pages"} could not load`} description="Check your connection and try again." onRetry={() => loadAll()} />
-            </div>
+            </EmptyStage>
           ) : missing ? (
-            <div className="flex min-h-full flex-col items-center justify-center px-5 py-8 @2xl/reader:pb-14">
+            <EmptyStage className="h-full">
               <EmptyState
                 size="lg"
                 icon={Lock}
@@ -2656,13 +2661,13 @@ export function ReportsPanel({
                   </button>
                 }
               />
-            </div>
+            </EmptyStage>
           ) : selected && panelFailure?.kind !== "detail" ? (
             collection === "workspaces" ? <WorkspaceSkeleton label="Opening the workspace" /> : <PageSkeleton label="Opening the page" />
           ) : selected ? (
             <div className="h-full" />
           ) : (
-            <div className="flex min-h-full flex-col items-center justify-center px-5 py-8 @2xl/reader:pb-14">
+            <EmptyStage className="h-full">
               <div key={`${collection}:${visible.length > 0 ? "recent" : othersCount > 0 ? "others" : "empty"}`} className="grid w-full animate-w-fade place-items-center motion-reduce:animate-none">
               {visible.length > 0 ? (
                 <RecentPicker
@@ -2706,7 +2711,7 @@ export function ReportsPanel({
                 />
               )}
               </div>
-            </div>
+            </EmptyStage>
           )}
         </div>
         </div>

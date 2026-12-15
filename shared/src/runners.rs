@@ -17,6 +17,8 @@ use crate::world::{emit_in, NewEvent};
 
 pub const CHANNEL_RUNNER_JOBS: &str = "runner_jobs";
 pub const RUNNER_LEASE_SECONDS: i64 = 60;
+pub const RUNNER_FINISHING_MAX_SECONDS: i64 = 600;
+pub const RUNNER_ORPHAN_GRACE_SECONDS: i64 = 60;
 pub const RUNNER_SLEEP_GRACE_SECONDS: i64 = 3 * 3600;
 pub const RUNNER_OUTAGE_GRACE_SECONDS: i64 = 3600;
 pub const RUNNER_ASLEEP_ERROR: &str = "runner lease expired: the device was asleep or offline for over 3 hours";
@@ -2810,7 +2812,8 @@ impl RunnerStore {
         let payload = serde_json::to_value(completion)?;
         let changed = sqlx::query(
             &serving("UPDATE runner_leases l SET status = 'finishing', completion_hash = $3,
-               completion_payload = $4, completion_processing_at = NOW()
+               completion_payload = $4, completion_processing_at = NOW(),
+               expires_at = NOW() + make_interval(secs => $5)
              FROM session_runs r, agent_profiles a, world_runners w, users u
              WHERE l.id = $1 AND l.runner_id = $2 AND l.status = 'active'
                AND r.id = l.run_id AND r.status = 'running' AND r.lease_id = l.id
@@ -2823,6 +2826,7 @@ impl RunnerStore {
         .bind(runner_id)
         .bind(completion_hash)
         .bind(&payload)
+        .bind(RUNNER_FINISHING_MAX_SECONDS as f64)
         .execute(&self.pool)
         .await?
         .rows_affected();
@@ -3597,6 +3601,71 @@ impl RunnerStore {
             .await?;
         }
         run_ids.extend(timed_out);
+        let orphaned_finishing = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE runner_leases l SET status = 'expired', finished_at = NOW()
+             FROM session_runs r
+             WHERE l.status = 'finishing' AND r.id = l.run_id AND r.status = 'running'
+               AND (
+                 (l.completion_payload IS NULL
+                   AND (COALESCE(r.started_at, r.created_at) + make_interval(secs => r.timeout_secs::double precision) <= NOW()
+                        OR l.expires_at <= NOW()))
+                 OR (l.completion_payload IS NOT NULL AND l.expires_at <= NOW())
+               )
+             RETURNING l.run_id",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        if !orphaned_finishing.is_empty() {
+            sqlx::query(
+                "UPDATE session_runs
+                 SET status = 'timed_out', error = COALESCE(NULLIF(error, ''), 'runner lease expired'), finished_at = NOW()
+                 WHERE id = ANY($1) AND status = 'running'",
+            )
+            .bind(&orphaned_finishing)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE agent_inbox SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
+                   error = 'runner lease expired'
+                 WHERE id IN (SELECT inbox_id FROM runner_run_inbox WHERE run_id = ANY($1))",
+            )
+            .bind(&orphaned_finishing)
+            .execute(&mut *tx)
+            .await?;
+            run_ids.extend(orphaned_finishing);
+        }
+        let orphaned_runs = sqlx::query_scalar::<_, Uuid>(
+            "UPDATE session_runs r
+             SET status = 'timed_out', error = COALESCE(NULLIF(r.error, ''), 'runner lease expired'), finished_at = NOW()
+             FROM (
+               SELECT r2.id
+               FROM session_runs r2
+               LEFT JOIN runner_leases l ON l.run_id = r2.id
+               WHERE r2.status = 'running'
+                 AND (l.id IS NULL OR l.status NOT IN ('active', 'finishing'))
+                 AND (
+                   COALESCE(r2.started_at, r2.created_at) + make_interval(secs => r2.timeout_secs::double precision) <= NOW()
+                   OR (l.id IS NOT NULL AND COALESCE(l.finished_at, l.expires_at) + make_interval(secs => $1) <= NOW())
+                   OR (l.id IS NULL AND r2.runner_id IS NOT NULL AND COALESCE(r2.lease_expires_at, r2.heartbeat_at, r2.started_at, r2.created_at) + make_interval(secs => $1) <= NOW())
+                 )
+             ) orphan
+             WHERE r.id = orphan.id AND r.status = 'running'
+             RETURNING r.id",
+        )
+        .bind(RUNNER_ORPHAN_GRACE_SECONDS as f64)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !orphaned_runs.is_empty() {
+            sqlx::query(
+                "UPDATE agent_inbox SET status = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
+                   error = 'runner lease expired'
+                 WHERE id IN (SELECT inbox_id FROM runner_run_inbox WHERE run_id = ANY($1))",
+            )
+            .bind(&orphaned_runs)
+            .execute(&mut *tx)
+            .await?;
+            run_ids.extend(orphaned_runs);
+        }
         if !run_ids.is_empty() {
             let checkpointed = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, Option<String>)>(
                 "SELECT r.id, r.session_id, r.checkpoint, s.working_dir
@@ -6770,6 +6839,129 @@ mod tests {
             .await?
             .expect("cloud runner must also claim followup with null cli_session_id");
         assert_eq!(claimed_cloud.run_id, cloud_followup);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expire_stale_reaps_orphaned_non_active_leases_without_killing_healthy_runs() -> Result<()> {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await? else { return Ok(()) };
+        let pool = db.pool().clone();
+        let owner = user(&pool).await;
+        let store = RunnerStore::new(pool.clone());
+        let runner = registration(&store, owner, "Backstop Mac").await.runner.id;
+        let (agent, _main, init_turn) = queued_run(&pool, owner, runner).await;
+        sqlx::query("UPDATE session_runs SET status = 'completed' WHERE id = $1").bind(init_turn).execute(&pool).await?;
+
+        let mk_session = |role: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO agent_sessions (agent_id, role, backend, model, working_dir)
+                     VALUES ($1, $2, 'claude', 'sonnet', $3) RETURNING id",
+                )
+                .bind(agent)
+                .bind(role)
+                .bind(format!("agents/{agent}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let mk_leased = |kind: &'static str, role: &'static str, lease_status: &'static str, with_payload: bool, started_age: &'static str, expires_age: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let sess = mk_session(role).await;
+                let lease_id = Uuid::new_v4();
+                let run_id: Uuid = sqlx::query_scalar(&format!(
+                    "INSERT INTO session_runs (session_id, agent_id, runner_id, lease_id, kind, status, prompt, timeout_secs, started_at, heartbeat_at)
+                     VALUES ($1, $2, $3, $4, $5, 'running', 'work', 60, NOW() - INTERVAL '{started_age}', NOW() - INTERVAL '{started_age}') RETURNING id"
+                ))
+                .bind(sess)
+                .bind(agent)
+                .bind(runner)
+                .bind(lease_id)
+                .bind(kind)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let payload = with_payload.then(|| serde_json::json!({ "output": "ok", "exit_code": 0, "workspace_key": format!("agents/{agent}") }));
+                sqlx::query(&format!(
+                    "INSERT INTO runner_leases (id, run_id, runner_id, mcp_token_hash, status, completion_payload, expires_at, finished_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, NOW() + INTERVAL '{expires_age}', CASE WHEN $5 IN ('completed', 'cancelled', 'expired', 'failed') THEN NOW() - INTERVAL '5 minutes' ELSE NULL END)"
+                ))
+                .bind(lease_id)
+                .bind(run_id)
+                .bind(runner)
+                .bind({
+                    let mut hash = [0u8; 32];
+                    hash[..16].copy_from_slice(lease_id.as_bytes());
+                    hash.to_vec()
+                })
+                .bind(lease_status)
+                .bind(payload)
+                .execute(&pool)
+                .await
+                .unwrap();
+                (run_id, lease_id)
+            }
+        };
+
+        let (healthy_active, _) = mk_leased("task", "task", "active", false, "5 seconds", "55 seconds").await;
+        let (healthy_finishing, healthy_finishing_lease) = mk_leased("task", "task", "finishing", true, "2 minutes", "5 minutes").await;
+        let (capped_finishing, capped_finishing_lease) = mk_leased("script", "script", "finishing", true, "15 minutes", "-1 minute").await;
+        let (null_payload_finishing, null_payload_lease) = mk_leased("script", "script", "finishing", false, "5 minutes", "5 minutes").await;
+        let (completed_lease_run, _) = mk_leased("script", "script", "completed", false, "5 minutes", "-5 minutes").await;
+        let (cancelled_lease_run, _) = mk_leased("task", "task", "cancelled", false, "5 minutes", "-5 minutes").await;
+
+        let missing_script_sess = mk_session("script").await;
+        let missing_lease_script: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, runner_id, kind, status, prompt, timeout_secs, started_at)
+             VALUES ($1, $2, $3, 'script', 'running', 'echo hi', 60, NOW() - INTERVAL '5 minutes') RETURNING id",
+        )
+        .bind(missing_script_sess)
+        .bind(agent)
+        .bind(runner)
+        .fetch_one(&pool)
+        .await?;
+
+        let missing_task_sess = mk_session("task").await;
+        let missing_lease_task: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, runner_id, kind, status, prompt, timeout_secs, started_at)
+             VALUES ($1, $2, $3, 'task', 'running', 'work', 60, NOW() - INTERVAL '5 minutes') RETURNING id",
+        )
+        .bind(missing_task_sess)
+        .bind(agent)
+        .bind(runner)
+        .fetch_one(&pool)
+        .await?;
+
+        let healthy_cloud_sess = mk_session("task").await;
+        let healthy_cloud: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, timeout_secs, started_at)
+             VALUES ($1, $2, 'task', 'running', 'cloud work', 600, NOW() - INTERVAL '10 seconds') RETURNING id",
+        )
+        .bind(healthy_cloud_sess)
+        .bind(agent)
+        .fetch_one(&pool)
+        .await?;
+
+        let reaped = store.expire_stale().await?;
+        for expected in [capped_finishing, null_payload_finishing, completed_lease_run, cancelled_lease_run, missing_lease_script, missing_lease_task] {
+            assert!(reaped.contains(&expected), "expected orphaned run {expected} to be reaped, got {reaped:?}");
+            let status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1").bind(expected).fetch_one(&pool).await?;
+            assert_eq!(status, "timed_out", "reaped run {expected} must leave running");
+        }
+        for lease in [capped_finishing_lease, null_payload_lease] {
+            let status: String = sqlx::query_scalar("SELECT status FROM runner_leases WHERE id = $1").bind(lease).fetch_one(&pool).await?;
+            assert_eq!(status, "expired");
+        }
+        for alive in [healthy_active, healthy_finishing, healthy_cloud] {
+            assert!(!reaped.contains(&alive), "healthy run {alive} must not be reaped");
+            let status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1").bind(alive).fetch_one(&pool).await?;
+            assert_eq!(status, "running");
+        }
+        let healthy_finishing_status: String = sqlx::query_scalar("SELECT status FROM runner_leases WHERE id = $1").bind(healthy_finishing_lease).fetch_one(&pool).await?;
+        assert_eq!(healthy_finishing_status, "finishing");
         Ok(())
     }
 }

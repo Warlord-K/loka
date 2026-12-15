@@ -2,6 +2,7 @@ import { CheckCircle, Scroll, WarningCircle } from "@phosphor-icons/react";
 import type { QuestStage } from "@/lib/quest-status";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
+import { ProgressBar } from "./controls";
 
 export interface QuestCardProgress {
   done: number;
@@ -99,19 +100,7 @@ export function QuestCardFrame({
         </div>
         {title && <p className="mt-1.5 text-w-sm font-semibold leading-snug text-w-strong">{title}</p>}
         {pct !== null && (
-          <div
-            role="progressbar"
-            aria-label="Task progress"
-            aria-valuemin={0}
-            aria-valuemax={progress?.total ?? 100}
-            aria-valuenow={progress?.done ?? 0}
-            className="mt-2 h-1 w-full overflow-hidden rounded-full bg-w-sand"
-          >
-            <span
-              style={{ width: `${pct}%` }}
-              className={cn("block h-full rounded-full transition-[width] duration-300 ease-w-out motion-reduce:transition-none", barColor)}
-            />
-          </div>
+          <ProgressBar value={progress?.done ?? 0} max={progress?.total ?? 100} steps={progress?.total} size="sm" fill={barColor} label="Task progress" valueText={progress ? `${progress.done} of ${progress.total}` : undefined} className="mt-2" />
         )}
         {children}
       </div>

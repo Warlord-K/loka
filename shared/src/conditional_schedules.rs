@@ -1750,6 +1750,14 @@ impl WorldStore {
         .fetch_optional(&mut *tx)
         .await?;
         let Some(schedule) = schedule else {
+            sqlx::query(
+                "UPDATE agent_sessions SET status = 'archived', updated_at = NOW()
+                 WHERE id = (SELECT session_id FROM session_runs WHERE id = $1) AND role IN ('script', 'check')",
+            )
+            .bind(run_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
             return Ok(None);
         };
         let condition = match schedule.condition.as_ref() {
@@ -3405,5 +3413,131 @@ mod tests {
         assert_eq!(activity.as_deref(), Some("Wait failed: Waiting for infra check"));
         assert!(prompt.contains("[condition wait failed: Waiting for infra check]"), "{prompt}");
         assert!(prompt.contains("does not exist"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn stopping_or_withdrawing_script_check_preserves_parent_wait_while_cancel_task_removes_it() {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await.unwrap() else { return };
+        let pool = db.pool().clone();
+        let store = WorldStore::new(pool.clone());
+        let runners = crate::runners::RunnerStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let user_id: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Ana', 'write') RETURNING id")
+            .bind(format!("stop-check-{tag}@example.test"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let reg = runners
+            .register(
+                user_id,
+                &crate::runners::CreateRunner {
+                    name: "Stop Check Mac".into(),
+                    platform: "macos".into(),
+                },
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE world_runners SET capabilities = jsonb_set(capabilities, '{script_schedules}', 'true'::jsonb) WHERE id = $1")
+            .bind(reg.runner.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id)
+             VALUES ($1, 'Watcher', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("watcher-stop-{tag}"))
+        .bind(user_id)
+        .bind(reg.runner.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, description, status, assigned_agent_id)
+             VALUES ($1, 'Deploy wait', 'poll rollout', 'in_progress', $2) RETURNING id",
+        )
+        .bind(user_id)
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, task_id, role, backend, model, cli_session_id, status, working_dir)
+             VALUES ($1, $2, 'task', 'claude', 'sonnet', 'cli-stop-1', 'active', $3) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(format!("tasks/{task_id}/repo"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let script = ScriptSpec::validated("echo waiting", None, Some(30), None).unwrap();
+        let cond = Condition::Contains { value: "READY".into(), case_insensitive: false };
+        let wait = store
+            .create_quest_wait(NewQuestWait {
+                user_id,
+                agent_id,
+                task_id,
+                session_id,
+                source_run_id: None,
+                reason: "Waiting for rollout",
+                interval_secs: 60,
+                max_wait_minutes: 120,
+                kind: KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await
+            .unwrap();
+
+        let queued_run = store.queue_script_schedule(&wait).await.unwrap().expect("queued first check");
+        assert!(store.withdraw_queued(queued_run, "Ana").await.unwrap());
+        let after_withdraw = store.schedule_by_id(wait.id).await.unwrap().expect("parent wait must survive withdraw of one script check");
+        assert_eq!(after_withdraw.wait_state.as_deref(), Some(WAIT_STATE_WAITING));
+        assert!(after_withdraw.run_id.is_none(), "withdrawing check run must clear schedules.run_id");
+        let withdrawn_sess_status: String = sqlx::query_scalar(
+            "SELECT s.status FROM agent_sessions s JOIN session_runs r ON r.session_id = s.id WHERE r.id = $1",
+        )
+        .bind(queued_run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(withdrawn_sess_status, "archived");
+
+        let leased_run = store.queue_script_schedule(&after_withdraw).await.unwrap().expect("queued second check");
+        let claimed = runners
+            .claim_kinds(reg.runner.id, &format!("mcp-stop-{tag}"), &[KIND_SCRIPT.to_string()])
+            .await
+            .unwrap()
+            .expect("claimed script check");
+        assert_eq!(claimed.run_id, leased_run);
+        assert_eq!(store.request_stop(leased_run, "Ana").await.unwrap(), Some(true));
+        assert!(
+            store.schedule_by_id(wait.id).await.unwrap().is_some(),
+            "request_stop on script check must not delete parent quest wait"
+        );
+        assert!(store.stop_runner_run(leased_run, "Stopped by Ana").await.unwrap());
+        let after_stop = store.schedule_by_id(wait.id).await.unwrap().expect("parent wait must survive stop_runner_run on one script check");
+        assert_eq!(after_stop.wait_state.as_deref(), Some(WAIT_STATE_WAITING));
+        assert!(after_stop.run_id.is_none(), "stopping check run must clear schedules.run_id");
+        assert!(after_stop.next_run_at.is_some(), "parent wait must stay scheduled for the next check");
+        let stopped_sess_status: String = sqlx::query_scalar(
+            "SELECT s.status FROM agent_sessions s JOIN session_runs r ON r.session_id = s.id WHERE r.id = $1",
+        )
+        .bind(leased_run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stopped_sess_status, "archived");
+
+        let next_run = store.queue_script_schedule(&after_stop).await.unwrap().expect("wait continues polling after check stop");
+        assert_ne!(next_run, leased_run);
+
+        store.cancel_task(task_id, "Ana", None).await.unwrap();
+        assert!(
+            store.schedule_by_id(wait.id).await.unwrap().is_none(),
+            "cancel_task must still remove the parent quest wait"
+        );
     }
 }

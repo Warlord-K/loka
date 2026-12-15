@@ -394,7 +394,7 @@ function Shell({
 }
 
 function Missing({ label }: { label: string }) {
-  return <span className="rounded-md border-2 border-dashed border-w-line2 px-1.5 text-w-xs text-w-muted">{label}</span>;
+  return <span className="rounded-md border border-dashed border-w-line2 px-1.5 text-w-xs text-w-muted">{label}</span>;
 }
 
 function TodoEmbed({ refId, label, card }: { refId: string; label?: string; card: boolean }) {
@@ -1020,9 +1020,9 @@ function PracticeEmbed({ refId, label, card }: { refId: string; label?: string; 
       className={cn(CARD, "flex-row! items-start gap-3")}
     >
       {attempt.image_upload_id ? (
-        <img src={`/api/world/uploads/${attempt.image_upload_id}`} alt="" loading="lazy" className="h-16 w-16 shrink-0 rounded-md border-2 border-w-line2 bg-w-field object-contain" />
+        <img src={`/api/world/uploads/${attempt.image_upload_id}`} alt="" loading="lazy" className="h-14 w-14 shrink-0 rounded-md border border-w-line2 bg-w-field object-contain" />
       ) : (
-        <span className="grid h-16 w-16 shrink-0 place-items-center rounded-md border-2 border-dashed border-w-line2 text-w-muted">{icon}</span>
+        <span className="grid h-14 w-14 shrink-0 place-items-center rounded-md border border-dashed border-w-line2 text-w-muted">{icon}</span>
       )}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5 text-w-xs font-semibold text-w-muted">
@@ -1350,7 +1350,7 @@ function YouTubeEmbed({ url, id, start, label, card }: { url: string; id: string
               ref={(el) => {
                 if (el?.complete && el.naturalWidth) setShown(true);
               }}
-              className={cn("absolute inset-0 h-full w-full object-cover transition-opacity duration-500 ease-w-out", shown ? "opacity-100" : "opacity-0")}
+              className={cn("absolute inset-0 h-full w-full object-cover", shown ? "animate-w-fade" : "opacity-0")}
             />
             <span className="relative grid h-11 w-15 place-items-center rounded-xl bg-[rgb(var(--w-scrim)/0.65)] text-w-onscrim shadow-[0_2px_10px_rgb(0_0_0/0.35)] ring-1 ring-inset ring-w-onscrim/25 backdrop-blur-xs transition-[background-color,color,transform] duration-150 ease-w-press group-hover:scale-105 group-hover:bg-w-teal group-hover:text-w-strong motion-reduce:transform-none">
               <Play size={19} weight="fill" className="translate-x-px" />

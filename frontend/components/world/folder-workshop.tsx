@@ -6,14 +6,14 @@ import { escapeTaken } from "@/lib/escape";
 import { cn } from "@/lib/utils";
 import { desktopApi, isDesktopApp, type SharedFolder } from "@/lib/desktop";
 import { matchesQuery, worldApi, type RunnerView, type SessionBrief, type WorldAgent } from "@/lib/world";
-import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, ITEM_CARD, SIDEBAR, SIDEBAR_BAR, WINDOW, VIEW_BAR } from "./styles";
+import { BAR_SEARCH, BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, ITEM_CARD, SIDEBAR, SIDEBAR_BAR, WINDOW, VIEW_BAR } from "./styles";
 import { FilterField } from "./filter-field";
 import Glide from "./glide";
 import { AgentFace } from "./channel-ui";
 import { WSelect } from "./controls";
 import { requestWorkshop, workbenchSupport } from "./workbench/bridge";
 import { Shimmer } from "./work-ui";
-import { EmptyState, ListEmpty, Loaded, SidebarEdgeToggle, WindowHeader } from "./settings-shell";
+import { EmptyStage, EmptyState, ListEmpty, Loaded, SidebarEdgeToggle, WindowHeader } from "./settings-shell";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 
 
@@ -278,18 +278,16 @@ export function FolderWorkshop({
       {recent === null ? (
         <Loaded ready={false} label="Opening Folders" className="flex-1">{null}</Loaded>
       ) : !hasRecent && mode === "home" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="flex min-h-full animate-w-fade flex-col items-center justify-center px-5 py-8 motion-reduce:animate-none @2xl:pb-14">
-            <EmptyState
-              size="lg"
-              icon={FolderOpen}
-              title="Your folders will live here"
-              description="Pick an agent and a folder on your Mac for quick questions and edits. No task, branch or review."
-              action={newButton}
-              docs={{ slug: "devices", label: "How folders work" }}
-            />
-          </div>
-        </div>
+        <EmptyStage className="animate-w-fade motion-reduce:animate-none">
+          <EmptyState
+            size="lg"
+            icon={FolderOpen}
+            title="Your folders will live here"
+            description="Pick an agent and a folder on your Mac for quick questions and edits. No task, branch or review."
+            action={newButton}
+            docs={{ slug: "devices", label: "How folders work" }}
+          />
+        </EmptyStage>
       ) : (
         <div className="flex min-h-0 flex-1">
           {hasRecent && (
@@ -304,9 +302,10 @@ export function FolderWorkshop({
               )}
             >
               <div className={cn(SIDEBAR_BAR, "border-w-line @max-2xl:border-b @2xl:min-w-52")}>
-                <FilterField value={filter} onChange={setFilter} placeholder="Search folders" className="min-w-0 flex-1" />
-                <button type="button" onClick={() => setMode("new")} aria-label="New folder" title="New folder" className={cn(BTN_PRIMARY, "w-8 shrink-0 px-0! @2xl:hidden")}>
+                <FilterField value={filter} onChange={setFilter} placeholder="Search folders" className={cn(BAR_SEARCH, "@2xl:w-auto @2xl:flex-1")} />
+                <button type="button" onClick={() => setMode("new")} aria-label="New folder" title="New folder" className={cn(BTN_PRIMARY, "ml-auto w-8 shrink-0 px-0! touch:w-10 @lg:w-auto @lg:px-3! @2xl:hidden")}>
                   <Plus size={14} weight="bold" />
+                  <span className="sr-only @lg:not-sr-only">New folder</span>
                 </button>
               </div>
               <div className="relative min-h-0 flex-1 overflow-y-auto px-2 py-2 @2xl:min-w-52">
@@ -338,7 +337,7 @@ export function FolderWorkshop({
                 )}
               </div>
               <div className="shrink-0 border-t border-w-line p-2 @2xl:min-w-52">
-                <button type="button" onClick={onHistory} title="Session history (H)" className={cn(BTN_GHOST, "w-full justify-start")}>
+                <button type="button" onClick={onHistory} title="Session history (H)" className={cn(BTN_GHOST, "justify-start")}>
                   <ClockCounterClockwise size={14} weight="bold" />
                   All sessions
                 </button>

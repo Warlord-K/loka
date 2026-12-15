@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, PaperPlaneTilt, Terminal, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type MessageMeta, type ShellRun } from "@/lib/world";
-import { BTN_SECONDARY_SM, CHUNKY } from "./styles";
+import { BTN, BTN_SECONDARY_SM, BTN_SM } from "./styles";
 import { Shimmer } from "./work-ui";
 import { ThoughtMatrix } from "./thought-matrix";
 import { CornerCopy } from "./chat-kit";
@@ -104,7 +104,7 @@ export function ShellRunCard({ meta, body, agentName, canRun }: { meta: MessageM
   const shown = active || !run ? "" : run.truncated || output ? output : body;
 
   return (
-    <div className="max-w-[min(92%,46rem)] rounded-lg border-2 border-w-ink bg-w-card p-3 shadow-[0_3px_0_rgb(var(--w-ink))]">
+    <div className="max-w-[min(92%,46rem)] rounded-lg border border-w-line2 bg-w-card/95 px-3.5 py-3 shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]">
       <div className="group/code flex items-center gap-2">
         <Terminal size={13} weight="bold" className="shrink-0 text-w-muted" />
         {meta.shell && <span className="shrink-0 font-mono text-w-xs text-w-muted">{meta.shell}</span>}
@@ -124,12 +124,12 @@ export function ShellRunCard({ meta, body, agentName, canRun }: { meta: MessageM
       )}
       {!active && run?.error && <p className="mt-1 text-w-sm text-w-danger">{run.error}</p>}
       {err && <p className="mt-1 text-w-sm text-w-danger">{err}</p>}
-      <div className="mt-2 flex items-center gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 empty:hidden">
         {active && meta.auto_share && <span className="text-w-xs text-w-muted">The output goes back to {agentName} when it finishes.</span>}
         {active && canRun && (
-          <button type="button" onClick={cancel} disabled={busy} className={cn(CHUNKY, "inline-flex items-center gap-1 bg-w-rose px-2 py-0.5 text-w-xs text-w-danger hover:opacity-90")}>
+          <button type="button" onClick={cancel} disabled={busy} className={cn(BTN, BTN_SM, "bg-w-rose text-w-danger hover:bg-w-rose/80")}>
             <X size={12} weight="bold" />
-            Kill it
+            Stop
           </button>
         )}
         {!active && canRun && runId && (
@@ -143,10 +143,10 @@ export function ShellRunCard({ meta, body, agentName, canRun }: { meta: MessageM
               type="button"
               onClick={share}
               disabled={busy}
-              className={cn(BTN_SECONDARY_SM, "inline-flex")}
+              className={BTN_SECONDARY_SM}
             >
               <PaperPlaneTilt size={12} weight="bold" />
-              Share output with {agentName}
+              Send to {agentName}
             </button>
           )
         )}

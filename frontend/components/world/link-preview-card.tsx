@@ -290,8 +290,8 @@ function XPostCard({
               }
             }}
             className={cn(
-              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out group-hover/embed:scale-[1.015] motion-reduce:transform-none",
-              instant ? "transition-transform" : "transition-[transform,opacity]",
+              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out",
+              !instant && "transition-opacity",
               pictured === "shown" ? "opacity-100" : "opacity-0",
             )}
           />
@@ -509,8 +509,8 @@ function GoogleWorkspaceCard({
               }
             }}
             className={cn(
-              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out group-hover/embed:scale-[1.015] motion-reduce:transform-none",
-              instant ? "transition-transform" : "transition-[transform,opacity]",
+              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out",
+              !instant && "transition-opacity",
               pictured === "shown" ? "opacity-100" : "opacity-0",
             )}
           />
@@ -680,8 +680,8 @@ function FigmaCard({
               }
             }}
             className={cn(
-              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out group-hover/embed:scale-[1.015] motion-reduce:transform-none",
-              instant ? "transition-transform" : "transition-[transform,opacity]",
+              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out",
+              !instant && "transition-opacity",
               pictured === "shown" ? "opacity-100" : "opacity-0",
             )}
           />
@@ -857,8 +857,8 @@ export function RichLinkCard({
               }
             }}
             className={cn(
-              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out group-hover/embed:scale-[1.015] motion-reduce:transform-none",
-              instant ? "transition-transform" : "transition-[transform,opacity]",
+              "absolute inset-0 block h-full w-full object-cover duration-300 ease-w-out",
+              !instant && "transition-opacity",
               pictured === "shown" ? "opacity-100" : "opacity-0",
             )}
           />

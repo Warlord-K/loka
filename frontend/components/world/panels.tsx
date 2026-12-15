@@ -10,7 +10,7 @@ import { ownsQuest, ScopeToggle, setEveryone, useEveryone } from "./scope";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { computeActivityLanes, type ActivityLaneMeta } from "@/lib/activity-log";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Copy, Flag, GitPullRequest, Hourglass, MagnifyingGlass, Plus, Scroll, Terminal, UsersThree, WarningCircle } from "@phosphor-icons/react";
+import { ArrowLeft, BellSimple, ChatCircleText, ClockCounterClockwise, CaretRight, Check, Copy, Flag, GitPullRequest, Hourglass, MagnifyingGlass, Plus, Robot, Scroll, SquaresFour, Terminal, UserCircle, Users, UsersThree, WarningCircle, type Icon } from "@phosphor-icons/react";
 import { useCopy } from "@/lib/copy";
 import { beginOptimisticInputClear, getWorldScopeTag, useWorldPrefetchers } from "@/lib/world-queries";
 import { ActivityLaneRail, ActivityPhasePill, ActivityPhaseRow, ActivityStepPreview, classifyToolKind, RaySpinner, RunActivitySummary, toolActionLabel, toolKindBarClass, ToolKindIcon, ToolKindTile, type ActivityToolKind } from "./agentic-ui";
@@ -36,7 +36,7 @@ import {
   type Person,
 } from "@/lib/world";
 import { INPUTS_CLEARED_EVENT, type InputsClearedDetail } from "@/lib/chat-input-anchors";
-import { SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW, VIEW_BAR } from "./styles";
+import { BAR_SEARCH, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF, SEGMENT_ON, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, FOCUS, ITEM_CARD, NAV_OFF, NAV_ON, PANEL, PILL_DANGER, PIXEL, PILL_NEUTRAL, PILL_OK, PILL_WARN, SIDEBAR, TAG_X, UNREAD, WINDOW, VIEW_BAR } from "./styles";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { BoardColumn } from "./board-kit";
 import { requestSetup } from "./setup-hint";
@@ -1710,7 +1710,7 @@ export function HistoryPanel({
           )}
         >
           <div className={cn("flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-w-line/70 px-3 py-2.5", fixedAgentId && "bg-w-paper/50")}>
-            <FilterField value={filter} onChange={setFilter} placeholder="Filter sessions" className="min-w-36 flex-1 max-w-64" />
+            <FilterField value={filter} onChange={setFilter} placeholder="Filter sessions" className={cn(BAR_SEARCH, "@2xl/history:w-auto @2xl/history:flex-1")} />
             {!fixedAgentId && (
               <WSelect
                 ariaLabel="Whose sessions"
@@ -1808,11 +1808,11 @@ type QuestWho = "all" | "agents" | "people" | "mine";
 
 const WHO_KEY = "world.questWho";
 
-const WHO: [QuestWho, string][] = [
-  ["all", "All"],
-  ["agents", "Agents"],
-  ["people", "People"],
-  ["mine", "Mine"],
+const WHO: [QuestWho, string, Icon][] = [
+  ["all", "All", SquaresFour],
+  ["agents", "Agents", Robot],
+  ["people", "People", Users],
+  ["mine", "Mine", UserCircle],
 ];
 
 function readWho(): QuestWho {
@@ -2103,21 +2103,32 @@ export function QuestBoard({
     onHeaderCreateChange?.(headerCreate);
   }, [headerCreate, onHeaderCreateChange]);
 
+  const scoped = (who === "all" || who === "agents") && (others > 0 || everyone);
   return (
     <div className="@container/board relative flex min-h-0 flex-1 flex-col">
       <div className={cn(VIEW_BAR, "gap-3 bg-w-paper")}>
-        <FilterField value={filter} onChange={setFilter} placeholder="Filter tasks" className="min-w-36 max-w-64 flex-1" />
-        {filter && <span className="shrink-0 text-w-xs tabular-nums text-w-muted">{shown.length} of {tasks.length}</span>}
+        <FilterField value={filter} onChange={setFilter} placeholder="Filter tasks" className={BAR_SEARCH} />
+        {filter && <span className="hidden shrink-0 text-w-xs tabular-nums text-w-muted @2xl/board:inline">{shown.length} of {tasks.length}</span>}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {!SOLO && (
             <Segmented
               ariaLabel="Whose tasks"
               value={who}
               onChange={pickWho}
-              options={WHO.map(([value, label]) => ({ value, label }))}
+              itemClassName="inline-flex items-center gap-1.5"
+              options={WHO.map(([value, label, WhoIcon]) => ({
+                value,
+                title: label,
+                label: (
+                  <>
+                    <WhoIcon size={14} weight="bold" className={cn("shrink-0", scoped ? "@3xl/board:hidden" : "@2xl/board:hidden")} />
+                    <span className={scoped ? "sr-only @3xl/board:not-sr-only" : "sr-only @2xl/board:not-sr-only"}>{label}</span>
+                  </>
+                ),
+              }))}
             />
           )}
-          {(who === "all" || who === "agents") && <ScopeToggle others={others} />}
+          {(who === "all" || who === "agents") && <ScopeToggle others={others} labelClassName={SOLO ? "sr-only @2xl/board:not-sr-only" : "sr-only @4xl/board:not-sr-only"} />}
           {canCreateTask && !hideCreateButton && !emptyHasCreate && (
             <button type="button" onClick={() => setCreating(true)} aria-label="New task" title="New task" className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg/board:w-auto @lg/board:px-3!", createInHeader && "hidden! group-data-tabs/app:inline-flex!")}>
               <Plus size={14} weight="bold" />
@@ -2623,7 +2634,7 @@ export function NotificationsPanel({
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-w-line pl-4 pr-2">
         <h2 className={cn(PIXEL, "min-w-0 flex-1 truncate text-w-base leading-none text-w-strong")}>Needs you</h2>
         <LayoutGroup id="notif-view">
-        <div role="tablist" aria-label="Show" className="flex shrink-0 rounded-lg border-2 border-w-line bg-w-field p-0.5">
+        <div role="tablist" aria-label="Show" className={cn(SEGMENT, "shrink-0")}>
           {(["open", "cleared"] as const).map((v) => (
             <button
               key={v}
@@ -2631,9 +2642,9 @@ export function NotificationsPanel({
               role="tab"
               aria-selected={view === v}
               onClick={() => setView(v)}
-              className={cn("relative isolate h-6 rounded-md px-2 text-w-xs font-semibold", FOCUS, "focus-visible:ring-offset-0", view === v ? "text-w-oninvert" : "text-w-text2 hover:text-w-strong")}
+              className={cn("relative isolate h-6 rounded-md px-2 text-w-xs font-semibold", FOCUS, "focus-visible:ring-offset-0", view === v ? "text-w-oninvert" : SEGMENT_OFF)}
             >
-              {view === v && <motion.span layoutId="notif-view-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-invert" />}
+              {view === v && <motion.span layoutId="notif-view-pill" layoutDependency={v} transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-md bg-w-invert" />}
               {v === "open" ? "Open" : "Cleared"}
             </button>
           ))}

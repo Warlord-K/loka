@@ -151,7 +151,7 @@ function FlameGraph({ profile }: { profile: SampledProfile }) {
       <div
         role="region"
         aria-label={`${profile.name} flame graph. Use the arrow keys to move between frames and select one to zoom.`}
-        className="relative overflow-hidden border-2 border-w-line bg-w-paper"
+        className="relative overflow-hidden rounded-md border border-w-line bg-w-paper"
         style={{ height: `${Math.max(4, rows * 1.75)}rem` }}
       >
         {bands.map((band) => (
@@ -254,8 +254,8 @@ export function FlameView({ title, uploadId, summary }: { title: string; uploadI
   };
 
   return (
-    <section className="overflow-hidden rounded-xl border-2 border-w-line2 bg-w-card shadow-[0_2px_0_rgb(var(--w-line2))]" aria-label={title}>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-w-line bg-w-paper/45 px-3 py-2.5">
+    <section className="overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]" aria-label={title}>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-w-line bg-w-paper/45 px-3.5 py-2.5">
         <div className="min-w-0">
           <h3 className="truncate text-w-sm font-semibold text-w-strong" title={title}>{title}</h3>
           {summary && <p className="mt-0.5 text-w-xs text-w-muted">{summary}</p>}

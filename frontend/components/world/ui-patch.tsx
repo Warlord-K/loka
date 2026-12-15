@@ -66,7 +66,7 @@ export function PatchViewer({ title, uploadId, summary }: PatchPresentation) {
   const file = patch?.files[selected] ?? null;
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-w-paper @container" aria-label={title}>
-      <div className="border-b-2 border-w-line bg-w-card px-3 py-3">
+      <div className="border-b border-w-line bg-w-card px-3.5 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <FileCode size={16} weight="duotone" className="shrink-0 text-w-text2" aria-hidden />
           <h3 className="min-w-0 truncate text-w-sm font-semibold text-w-strong" title={title}>{title}</h3>
@@ -78,7 +78,7 @@ export function PatchViewer({ title, uploadId, summary }: PatchPresentation) {
       {error && <div className="grid flex-1 place-items-center p-6"><p role="alert" className="max-w-md text-center text-w-sm text-w-danger">{error}</p></div>}
       {patch && file && (
         <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)] @2xl:grid-cols-[minmax(11rem,15rem)_minmax(0,1fr)] @2xl:grid-rows-1">
-          <nav aria-label="Changed files" className="max-h-40 min-h-0 overflow-y-auto border-b-2 border-w-line bg-w-card p-2 scrollbar-thin @2xl:max-h-none @2xl:border-b-0 @2xl:border-r-2">
+          <nav aria-label="Changed files" className="max-h-40 min-h-0 overflow-y-auto border-b border-w-line bg-w-card p-2 scrollbar-thin @2xl:max-h-none @2xl:border-b-0 @2xl:border-r">
             {patch.files.map((item, index) => (
               <button
                 key={item.id}
@@ -99,7 +99,7 @@ export function PatchViewer({ title, uploadId, summary }: PatchPresentation) {
             {file.patch ? (
               <DiffView path={file.path} patch={file.patch} summary={file.detail} />
             ) : (
-              <div className="border-2 border-w-line bg-w-card p-5">
+              <div className="rounded-lg border border-w-line bg-w-card p-5">
                 <p className="font-mono text-w-xs text-w-strong">{file.path}</p>
                 <p className="mt-2 text-w-sm text-w-muted">{file.detail ?? "This file has no text changes to display."}</p>
               </div>

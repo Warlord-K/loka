@@ -109,7 +109,7 @@ export function TypingBubble({
           </button>
         </AuthorProfilePopover>
       </span>
-      <div className="min-w-0 max-w-[min(90%,36rem)] flex-1 overflow-hidden rounded-2xl rounded-bl-md border-2 border-w-teal/45 bg-w-card px-2.5 py-2 text-w-sm shadow-[0_2px_0_rgb(var(--w-teal)/0.2)] @sm/typing:px-3">
+      <div className="min-w-0 max-w-[min(90%,36rem)] flex-1 overflow-hidden rounded-2xl rounded-bl-md border border-w-teal/40 bg-w-card px-2.5 py-2 text-w-sm shadow-[0_1px_2px_rgb(var(--w-teal)/0.18)] @sm/typing:px-3">
         <div className="flex min-w-0 items-center gap-2 @sm/typing:gap-2.5">
           <ThoughtMatrix mode="badge" badgeVariant="wave" className="size-3.5 shrink-0 @xs/typing:hidden" />
           <ThoughtMatrix mode="live" seed={agent.id} className="hidden h-5 w-18 shrink-0 @xs/typing:block @md/typing:w-28" />

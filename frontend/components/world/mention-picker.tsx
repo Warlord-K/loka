@@ -362,7 +362,7 @@ export function useMentionPicker({
           ref={popoverRef}
           key="mentions"
           {...PICKER_MOTION}
-          className="absolute inset-x-0 bottom-full z-30 mb-2 origin-bottom overflow-hidden rounded-xl border-2 border-w-ink bg-w-paper text-w-text shadow-[0_4px_0_rgb(var(--w-ink)),0_18px_40px_-16px_rgb(0_0_0/0.45)]"
+          className="absolute inset-x-0 bottom-full z-30 mb-2 origin-bottom overflow-hidden rounded-lg border border-w-line2 bg-w-paper text-w-text shadow-[0_1px_2px_rgb(var(--w-ink)/0.1),0_12px_32px_-10px_rgb(var(--w-ink)/0.4)]"
         >
           <div
             ref={listRef}

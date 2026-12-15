@@ -125,3 +125,41 @@ test("dedupeAgentJobs falls back to session_id then run_id when task_id is null"
   assert.equal(jobs[0].queued_runs, 1);
   assert.equal(jobs[1].run_id, "x-1");
 });
+
+test("dedupeAgentJobs excludes internal script and check runs", () => {
+  const jobs = dedupeAgentJobs([
+    {
+      run_id: "s-1",
+      session_id: "sess-s",
+      task_id: "t-1",
+      kind: "script",
+      title: "Wait check",
+      activity: "Running script",
+      status: "running",
+      started_at: "2026-12-15T10:00:00Z",
+    },
+    {
+      run_id: "c-1",
+      session_id: "sess-c",
+      task_id: "t-1",
+      kind: "check",
+      title: "HTTP check",
+      activity: "Checking http",
+      status: "running",
+      started_at: "2026-12-15T10:00:01Z",
+    },
+    {
+      run_id: "r-1",
+      session_id: "sess-1",
+      task_id: "t-1",
+      kind: "task",
+      title: "Real task",
+      activity: "Working",
+      status: "running",
+      started_at: "2026-12-15T10:00:02Z",
+    },
+  ]);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].run_id, "r-1");
+  assert.equal(jobs[0].kind, "task");
+});

@@ -18,8 +18,8 @@ import { useNow } from "@/lib/clock";
 import { formatElapsedCompact } from "@/lib/thought-steps";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
 import { causeLabel, dayLabel, draftDecision, formatDateTime, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type PersistentSummary, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHOICE, CHOICE_TONE, CHUNKY, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
-import { CollapsibleSwap, MENU, WSelect } from "./controls";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHOICE, CHOICE_TONE, CHUNKY, FIELD, FIELD_FOCUS_WITHIN, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
+import { CollapsibleSwap, MENU, ProgressBar, WSelect } from "./controls";
 import { CLI_EFFORTS, CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
 import { GitHubMark } from "../brand-marks";
@@ -288,7 +288,7 @@ function ResizableTable({ children, prose }: { children: ReactNode; prose: boole
       <ArrowsOut size={13} weight="bold" />
     </button>
     <TableSheet open={expanded} onClose={() => setExpanded(false)}>{children}</TableSheet>
-    <div className="overflow-x-auto rounded-lg border-2 border-w-line">
+    <div className="overflow-x-auto rounded-lg border border-w-line2">
       <div className="relative w-fit min-w-full">
         <table
           ref={ref}
@@ -726,7 +726,7 @@ function CodeBlock({ children, runnable: spec = null }: { children: React.ReactN
     );
   return (
     <div className="group/code relative my-2">
-      <pre ref={ref} className={cn("overflow-x-auto rounded-lg border-2 border-w-line2 bg-w-sand/60 p-3 font-mono text-w-xs leading-relaxed text-w-strong", openable && runnable ? "pr-27" : openable || runnable ? "pr-19" : "pr-10")}>{children}</pre>
+      <pre ref={ref} className={cn("overflow-x-auto rounded-lg border border-w-line2 bg-w-sand/60 p-3 font-mono text-w-xs leading-relaxed text-w-strong", openable && runnable ? "pr-27" : openable || runnable ? "pr-19" : "pr-10")}>{children}</pre>
       <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
         {openable && !armed && (
           <button
@@ -754,7 +754,7 @@ function CodeBlock({ children, runnable: spec = null }: { children: React.ReactN
         <CornerCopy text={() => (command ?? ref.current?.innerText ?? "")} label={command ? "Copy command" : "Copy code"} className={done ? "opacity-100" : undefined} />
       </div>
       {armed && (
-        <div role="group" aria-label={state === "run" ? "Run this command" : "Open in terminal"} className="mt-1 flex flex-wrap items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-card px-2 py-1.5 text-w-xs">
+        <div role="group" aria-label={state === "run" ? "Run this command" : "Open in terminal"} className="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-w-line2 bg-w-card/95 px-2.5 py-2 text-w-xs shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]">
           <Terminal size={14} weight="bold" className="shrink-0 text-w-muted" />
           <span className="min-w-0 flex-1 text-w-text2">
             {loading ? (
@@ -893,24 +893,33 @@ function firstVisible(box: HTMLElement, previous?: Element | null): { el: Elemen
   return found;
 }
 
-const SWITCH_IN_MS = 160;
-const SWITCH_IN_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+const REVEAL_MS = 200;
+const REVEAL_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+const REVEAL_RISE = "0.375rem";
 
 export function useConversationReveal(key: string | null | undefined, ready: boolean, ...targets: RefObject<HTMLElement | null>[]) {
   const shown = useRef<string | null>(null);
+  const mounted = useRef(false);
   const running = useRef<Animation[]>([]);
   useLayoutEffect(() => {
+    const atMount = !mounted.current;
+    mounted.current = true;
     if (!ready || !key || shown.current === key) return;
     const els = targets.map((t) => t.current).filter((el): el is HTMLElement => !!el);
     if (els.length === 0) return;
-    const initial = shown.current === null;
     shown.current = key;
-    if (initial) return;
     for (const a of running.current) a.cancel();
     running.current = [];
-    if (typeof window === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    running.current = els.map((el) => el.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: SWITCH_IN_MS, easing: SWITCH_IN_EASE }));
+    if (atMount || typeof window === "undefined") return;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const frames: Keyframe[] = still
+      ? [{ opacity: 0 }, { opacity: 1 }]
+      : [{ opacity: 0, transform: `translateY(${REVEAL_RISE})` }, { opacity: 1, transform: "none" }];
+    running.current = els.map((el) => el.animate(frames, { duration: REVEAL_MS, easing: REVEAL_EASE }));
   });
+  useEffect(() => () => {
+    for (const a of running.current) a.cancel();
+  }, []);
 }
 
 const AWAY_SHOW = 1.5;
@@ -1336,7 +1345,7 @@ export function DayPill({ endRef }: { endRef: RefObject<HTMLElement | null> }) {
             initial={{ opacity: 0, transform: "translateY(-6px)" }}
             animate={{ opacity: 1, transform: "translateY(0px)", transition: { type: "spring", bounce: 0, visualDuration: 0.22, opacity: { duration: 0.12, ease: "linear" } } }}
             exit={{ opacity: 0, transform: "translateY(-4px)", transition: { duration: 0.18, ease: EASE_SNAP } }}
-            className="rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-0.5 text-w-xs font-semibold text-w-text2 shadow-[0_6px_16px_-10px_rgb(var(--w-ink)/0.45)]"
+            className="rounded-md border border-w-line2 bg-w-paper px-2.5 py-0.5 text-w-xs font-semibold text-w-text2 shadow-[0_6px_16px_-10px_rgb(var(--w-ink)/0.45)]"
           >
             {label}
           </motion.span>
@@ -1492,7 +1501,7 @@ export function MessageEditor({
   };
   return (
     <div className="min-w-0 max-w-full space-y-1.5" onKeyDown={(e) => e.stopPropagation()}>
-      <div className="@container/composer rounded-md border-2 border-w-ink bg-w-field focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
+      <div className={cn("@container/composer", FIELD, FIELD_FOCUS_WITHIN)}>
         <ComposerEditor
           value={text}
           onChange={setText}
@@ -1533,10 +1542,10 @@ function FileChip({ name, href, failed, faded }: { name: string; href?: string; 
     </>
   );
   const className = cn(
-    "flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-card px-2.5 text-w-xs text-w-text transition-[border-color,background-color] duration-150 ease-w-out",
+    "flex h-9 items-center gap-2 rounded-lg border border-w-line2 bg-w-card px-2.5 text-w-xs text-w-text shadow-[0_1px_0_rgb(var(--w-line2)/0.75)] transition-[border-color,background-color] duration-150 ease-w-out",
     faded && "opacity-50",
     failed && "border-w-danger opacity-60",
-    href && cn("hover:border-w-ink hover:bg-w-sand", FOCUS),
+    href && cn("hover:border-w-ink/50 hover:bg-w-sand", FOCUS),
   );
   return href ? (
     <a href={href} download={name || true} className={className} title={name}>
@@ -1573,6 +1582,7 @@ export function AskChoices({
   allowReply = false,
   scopes,
   scoped = [],
+  divided = true,
   onAnswer,
 }: {
   choices: string[];
@@ -1580,6 +1590,7 @@ export function AskChoices({
   allowReply?: boolean;
   scopes?: string[];
   scoped?: string[];
+  divided?: boolean;
   onAnswer: (choice: string) => void;
 }) {
   const [replying, setReplying] = useState(false);
@@ -1595,7 +1606,7 @@ export function AskChoices({
           <WSelect size="sm" className="w-52" ariaLabel="Who it applies to" value={scope} onChange={setScope} options={scopes.map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }))} />
         </div>
       )}
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-w-line/70 pt-2.5">
+      <div className={cn("flex flex-wrap items-center gap-1.5", divided && "border-t border-w-line/70 pt-2.5")}>
         {choices.map((c, index) => {
           const isDecline = /^(?:no\b|deny|reject|decline|cancel|skip|dismiss|not now|stop\b)/i.test(c.trim());
           const isPrimary = index === 0 && !isDecline && choices.length > 1;
@@ -1960,9 +1971,7 @@ export function QuestCard({
         </span>
         {(liveQuest?.title ?? meta.title) && <span className="mt-1.5 block text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">{liveQuest?.title ?? meta.title}</span>}
         {progressPct !== null && (
-          <span role="progressbar" aria-label="Task progress" aria-valuemin={0} aria-valuemax={progress?.total} aria-valuenow={progress?.done} className="mt-2 block h-px w-full bg-w-line">
-            <span style={{ width: `${progressPct}%` }} className="block h-full bg-w-ok transition-[width] duration-300 ease-w-out motion-reduce:transition-none" />
-          </span>
+          <ProgressBar value={progress?.done ?? 0} max={progress?.total ?? 100} steps={progress?.total} size="sm" fill="bg-w-ok" label="Task progress" valueText={progress ? `${progress.done} of ${progress.total}` : undefined} className="mt-2" />
         )}
         </HeadTag>
         {meta.verdict && <p className="mt-1 text-w-2xs font-semibold text-w-text2">Reviewer: {meta.verdict}</p>}
@@ -2379,7 +2388,7 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
       aria-label={busy ? `Cancel upload of ${p.name}` : `Remove ${p.name}`}
       title={busy ? "Cancel upload" : "Remove"}
       onClick={onRemove}
-      className="absolute -right-2 -top-2 z-10 grid size-5 place-items-center rounded-full border-2 border-w-ink bg-w-field text-w-text transition-[transform,translate,scale,rotate,background-color] duration-150 ease-w-press hover:scale-110 hover:bg-w-sand active:scale-95 motion-reduce:transform-none"
+      className="absolute -right-2 -top-2 z-10 grid size-5 place-items-center rounded-full border border-w-line2 bg-w-field text-w-text shadow-[0_1px_2px_rgb(var(--w-ink)/0.18)] transition-[transform,translate,scale,rotate,background-color] duration-150 ease-w-press hover:scale-110 hover:bg-w-sand active:scale-95 motion-reduce:transform-none"
     >
       <X size={10} weight="bold" />
     </button>
@@ -2387,7 +2396,7 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
   if (p.preview) {
     return (
       <span role="group" aria-label={label} title={p.error ?? p.name} className="relative block">
-        <span className={cn("relative flex max-h-16 min-h-8 min-w-10 max-w-56 items-center justify-center overflow-hidden rounded-lg border-2", p.mime.startsWith("video/") ? "bg-w-ink" : "bg-w-card", p.failed ? "border-w-danger" : "border-w-ink")}>
+        <span className={cn("relative flex max-h-16 min-h-8 min-w-10 max-w-56 items-center justify-center overflow-hidden rounded-lg border", p.mime.startsWith("video/") ? "bg-w-ink" : "bg-w-card", p.failed ? "border-w-danger" : "border-w-line2")}>
           {p.mime.startsWith("video/") ? (
             <PreviewVideo src={p.preview} className="block max-h-16 w-auto max-w-full object-contain" />
           ) : (
@@ -2399,7 +2408,7 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
           {p.failed && (
             <span className="absolute inset-0 grid place-items-center bg-w-danger/55 motion-safe:animate-w-fade">
               {canRetry ? (
-                <button type="button" onClick={onRetry} aria-label={`Retry ${p.name}`} title="Retry" className="grid size-8 place-items-center rounded-lg border-2 border-w-ink bg-w-field text-w-strong transition-transform duration-150 ease-w-press hover:scale-105 active:scale-95">
+                <button type="button" onClick={onRetry} aria-label={`Retry ${p.name}`} title="Retry" className="grid size-8 place-items-center rounded-lg border border-w-line2 bg-w-field text-w-strong transition-transform duration-150 ease-w-press hover:scale-105 active:scale-95">
                   <ArrowClockwise size={14} weight="bold" />
                 </button>
               ) : (
@@ -2419,8 +2428,8 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
   }
   return (
     <span role="group" aria-label={label} title={p.error ?? p.name} className="relative block">
-      <span className={cn("relative flex h-16 w-56 items-center gap-2.5 overflow-hidden rounded-lg border-2 bg-w-field px-2.5", p.failed ? "border-w-danger" : "border-w-ink")}>
-        <span className={cn("grid size-10 shrink-0 place-items-center rounded-md border-2 text-w-3xs font-bold", p.failed ? "border-w-danger/50 bg-w-rose text-w-danger" : "border-w-line2 bg-w-sand text-w-text2")}>{extensionOf(p.name)}</span>
+      <span className={cn("relative flex h-14 w-56 items-center gap-2.5 overflow-hidden rounded-lg border bg-w-field px-2.5 shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]", p.failed ? "border-w-danger" : "border-w-line2")}>
+        <span className={cn("grid size-9 shrink-0 place-items-center rounded-md border text-w-3xs font-bold", p.failed ? "border-w-danger/50 bg-w-rose text-w-danger" : "border-w-line2 bg-w-sand text-w-text2")}>{extensionOf(p.name)}</span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-w-xs font-semibold text-w-strong">{p.name}</span>
           <span className={cn("block truncate text-w-2xs tabular-nums", p.failed ? "text-w-danger" : "text-w-muted")}>

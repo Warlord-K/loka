@@ -152,7 +152,7 @@ function Tip({
         role={open ? "status" : undefined}
         data-open={open}
         className={cn(
-          "min-w-36 max-w-56 rounded-lg border-2 border-w-ink bg-w-card/95 px-2.5 py-2 text-w-xs shadow-[0_3px_0_rgb(var(--w-ink)),0_10px_24px_-8px_rgb(var(--w-ink)/0.22)] backdrop-blur-xs",
+          "min-w-36 max-w-56 rounded-lg border border-w-line2 bg-w-paper/95 px-2.5 py-2 text-w-xs shadow-[0_1px_2px_rgb(var(--w-ink)/0.1),0_12px_32px_-10px_rgb(var(--w-ink)/0.4)] backdrop-blur-xs",
           "opacity-0 translate-y-1 scale-[0.96] transition-[opacity,transform,translate,scale] duration-120 ease-w-out",
           "data-[open=true]:opacity-100 data-[open=true]:translate-y-0 data-[open=true]:scale-100 data-[open=true]:duration-180",
           "motion-reduce:transition-opacity motion-reduce:translate-y-0 motion-reduce:scale-100",
@@ -419,7 +419,7 @@ export function ChartView({ kind, title, labels, series, unit, stacked }: ChartP
   const u = box.unit;
   const caption = title?.trim() || (clean.length === 1 ? clean[0].name : "Chart");
   return (
-    <figure className="min-w-0 rounded-lg border-2 border-w-line bg-w-card p-3">
+    <figure className="min-w-0 rounded-lg border border-w-line2 bg-w-card p-3">
       <figcaption className="mb-2 flex flex-wrap items-center gap-2">
         <div className="min-w-0 flex-1">
           <span className="block truncate text-w-sm font-semibold leading-tight text-w-strong">{caption}</span>

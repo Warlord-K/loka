@@ -36,3 +36,9 @@ export function closeViewTab(tabs: readonly ViewTab[], view: ViewTab, current: V
   if (view !== current) return { tabs: rest, next: current };
   return { tabs: rest, next: rest[at] ?? rest[at - 1] ?? null };
 }
+
+export const OPEN_VIEW_EVENT = "world:open-view";
+
+export function requestView(view: ViewTab) {
+  window.dispatchEvent(new CustomEvent<ViewTab>(OPEN_VIEW_EVENT, { detail: view }));
+}

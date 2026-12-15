@@ -777,6 +777,14 @@ impl RunnerCoordinator {
             claimed.fork_from.is_some(),
         )?;
         if let Some((key, repo)) = script_target_workspace {
+            if session.working_dir.as_deref() != Some(key.as_str()) {
+                sqlx::query("UPDATE agent_sessions SET working_dir = $2 WHERE id = $1")
+                    .bind(session.id)
+                    .bind(&key)
+                    .execute(self.store.pool())
+                    .await?;
+                session.working_dir = Some(key.clone());
+            }
             workspace.key = key;
             workspace.repo = repo;
         }
@@ -1342,7 +1350,26 @@ impl RunnerCoordinator {
             .as_deref()
             .ok_or_else(|| anyhow!("session has no quest folder"))?;
         if expected != completion.workspace_key {
-            bail!("completion workspace does not match the leased session")
+            let matches_script_target = if lease.kind == loka_shared::script_schedules::KIND {
+                match self.store.script_schedule_of_run(lease.run_id).await? {
+                    Some(schedule) => match schedule.target_session_id {
+                        Some(target_sid) => self
+                            .store
+                            .get_session(target_sid)
+                            .await?
+                            .and_then(|s| s.working_dir)
+                            .as_deref()
+                            == Some(completion.workspace_key.as_str()),
+                        None => false,
+                    },
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if !matches_script_target {
+                bail!("completion workspace does not match the leased session")
+            }
         }
         let environment = self.store.secrets_for_agent(agent.id).await?;
         let redactor = loka_shared::redaction::Redactor::new(environment.values());
@@ -8585,6 +8612,187 @@ mod tests {
         );
         sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(pool).await?;
         sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(device).execute(pool).await?;
+        sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quest_wait_script_check_completes_with_target_workspace_and_expired_reap_settles_wait() -> anyhow::Result<()> {
+        use loka_shared::conditional_schedules::{Condition, NewQuestWait, KIND_SCRIPT, WAIT_STATE_WAITING};
+        use loka_shared::db::Database;
+        use loka_shared::runners::{BeginCompletion, CreateRunner, RunnerCompletion, RunnerStore};
+        use loka_shared::script_schedules::{ScriptResult, ScriptSpec};
+        use loka_shared::world::WorldStore;
+        use uuid::Uuid;
+
+        let Some(isolated) = loka_shared::test_db::connect_isolated_db_with_max(4).await? else {
+            eprintln!("SKIPPED: set TEST_DATABASE_URL to a migrated database");
+            return Ok(());
+        };
+        let db = Database::connect(isolated.url()).await?;
+        let pool = db.pool();
+        let store = WorldStore::new(pool.clone());
+        let coordinator = super::RunnerCoordinator::new(db.clone(), store.clone());
+        let harness = Harness { pool: pool.clone(), store, coordinator };
+        let pool = &harness.pool;
+        let runners = RunnerStore::new(pool.clone());
+        let tag = Uuid::new_v4().simple().to_string();
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email, name, world_role) VALUES ($1, 'Ana', 'write') RETURNING id")
+            .bind(format!("wait-script-complete-{tag}@example.test"))
+            .fetch_one(pool)
+            .await?;
+        let runner = runners
+            .register(
+                owner,
+                &CreateRunner {
+                    name: "Wait Script Mac".into(),
+                    platform: "macos".into(),
+                },
+            )
+            .await?
+            .runner
+            .id;
+        sqlx::query("UPDATE world_runners SET capabilities = jsonb_set(capabilities, '{script_schedules}', 'true'::jsonb) WHERE id = $1")
+            .bind(runner)
+            .execute(pool)
+            .await?;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, runner_id)
+             VALUES ($1, 'ScriptRunner', 'claude', 'sonnet', $2, $3) RETURNING id",
+        )
+        .bind(format!("script-runner-{tag}"))
+        .bind(owner)
+        .bind(runner)
+        .fetch_one(pool)
+        .await?;
+        let task: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, description, status, assigned_agent_id, repo)
+             VALUES ($1, 'Wait quest', 'poll ci', 'in_progress', $2, 'Acme/Repo') RETURNING id",
+        )
+        .bind(owner)
+        .bind(agent)
+        .fetch_one(pool)
+        .await?;
+        let target_dir = format!("tasks/{task}/repo");
+        let quest_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, task_id, role, backend, model, cli_session_id, status, working_dir)
+             VALUES ($1, $2, 'task', 'claude', 'sonnet', 'cli-wait-1', 'active', $3) RETURNING id",
+        )
+        .bind(agent)
+        .bind(task)
+        .bind(&target_dir)
+        .fetch_one(pool)
+        .await?;
+        let spec = ScriptSpec::validated("echo pending", None, Some(30), Some("CI")).unwrap();
+        let cond = Condition::Contains { value: "PASSED".into(), case_insensitive: false };
+        let wait = harness
+            .store
+            .create_quest_wait(NewQuestWait {
+                user_id: owner,
+                agent_id: agent,
+                task_id: task,
+                session_id: quest_session,
+                source_run_id: None,
+                reason: "Waiting for CI",
+                interval_secs: 60,
+                max_wait_minutes: 120,
+                kind: KIND_SCRIPT,
+                script: Some(&spec),
+                check_config: None,
+                condition: &cond,
+            })
+            .await?;
+
+        let run1 = harness.store.queue_script_schedule(&wait).await?.expect("tick 1 queued");
+        let claim1 = runners
+            .claim_kinds(runner, &format!("mcp-t1-{tag}"), &[KIND_SCRIPT.to_string()])
+            .await?
+            .expect("tick 1 claimed");
+        assert_eq!(claim1.run_id, run1);
+        let lease1_id = claim1.lease_id;
+        let job1 = harness.coordinator.build_job(claim1, format!("mcp-t1-{tag}")).await?;
+        assert_eq!(job1.workspace.key, target_dir);
+        let synced_dir: Option<String> = sqlx::query_scalar(
+            "SELECT s.working_dir FROM agent_sessions s JOIN session_runs r ON r.session_id = s.id WHERE r.id = $1",
+        )
+        .bind(run1)
+        .fetch_one(pool)
+        .await?;
+        assert_eq!(synced_dir.as_deref(), Some(target_dir.as_str()));
+        let script_out = ScriptResult {
+            exit_code: 0,
+            output: "still running".into(),
+            output_hash: loka_shared::script_schedules::output_hash("still running"),
+            timed_out: false,
+            truncated: false,
+            error: None,
+            terminal: false,
+        };
+        let comp1: RunnerCompletion = serde_json::from_value(serde_json::json!({
+            "output": serde_json::to_string(&script_out)?,
+            "session_id": null,
+            "exit_code": 0,
+            "error": null,
+            "workspace_key": job1.workspace.key,
+        }))?;
+        assert_eq!(runners.begin_completion(runner, lease1_id, &[1u8; 32], &comp1).await?, BeginCompletion::Begun);
+        let lease1 = runners.lease_for_completion(runner, lease1_id).await?.expect("lease 1");
+        harness.coordinator.complete(&lease1, &comp1).await?;
+        assert!(runners.finish_completion(runner, lease1_id).await?);
+        let after1 = harness.store.schedule_by_id(wait.id).await?.expect("wait alive after tick 1");
+        assert_eq!(after1.wait_state.as_deref(), Some(WAIT_STATE_WAITING));
+        assert!(after1.run_id.is_none());
+
+        let run2 = harness.store.queue_script_schedule(&after1).await?.expect("tick 2 queued");
+        let claim2 = runners
+            .claim_kinds(runner, &format!("mcp-t2-{tag}"), &[KIND_SCRIPT.to_string()])
+            .await?
+            .expect("tick 2 claimed");
+        let lease2_id = claim2.lease_id;
+        let job2 = harness.coordinator.build_job(claim2, format!("mcp-t2-{tag}")).await?;
+        sqlx::query("UPDATE agent_sessions SET working_dir = $2 WHERE id = (SELECT session_id FROM session_runs WHERE id = $1)")
+            .bind(run2)
+            .bind(format!("agents/{agent}"))
+            .execute(pool)
+            .await?;
+        let comp2: RunnerCompletion = serde_json::from_value(serde_json::json!({
+            "output": serde_json::to_string(&script_out)?,
+            "session_id": null,
+            "exit_code": 0,
+            "error": null,
+            "workspace_key": job2.workspace.key,
+        }))?;
+        assert_eq!(runners.begin_completion(runner, lease2_id, &[2u8; 32], &comp2).await?, BeginCompletion::Begun);
+        let lease2 = runners.lease_for_completion(runner, lease2_id).await?.expect("lease 2");
+        harness.coordinator.complete(&lease2, &comp2).await?;
+        assert!(runners.finish_completion(runner, lease2_id).await?);
+        let after2 = harness.store.schedule_by_id(wait.id).await?.expect("wait alive after legacy-dir tick 2");
+        assert!(after2.run_id.is_none());
+
+        let run3 = harness.store.queue_script_schedule(&after2).await?.expect("tick 3 queued");
+        let claim3 = runners
+            .claim_kinds(runner, &format!("mcp-t3-{tag}"), &[KIND_SCRIPT.to_string()])
+            .await?
+            .expect("tick 3 claimed");
+        sqlx::query("UPDATE runner_leases SET status = 'finishing', completion_payload = NULL, expires_at = NOW() - INTERVAL '5 minutes' WHERE id = $1")
+            .bind(claim3.lease_id)
+            .execute(pool)
+            .await?;
+        sqlx::query("UPDATE session_runs SET started_at = NOW() - INTERVAL '10 minutes' WHERE id = $1")
+            .bind(run3)
+            .execute(pool)
+            .await?;
+        let expired = runners.expire_stale().await?;
+        assert!(expired.contains(&run3), "backstop must reap stuck finishing script run");
+        harness.coordinator.handle_expired(&expired).await?;
+        let after3 = harness.store.schedule_by_id(wait.id).await?.expect("parent wait stays alive after backstop reap");
+        assert_eq!(after3.wait_state.as_deref(), Some(WAIT_STATE_WAITING));
+        assert!(after3.run_id.is_none(), "handle_expired must clear schedules.run_id");
+        let run3_status: String = sqlx::query_scalar("SELECT status FROM session_runs WHERE id = $1").bind(run3).fetch_one(pool).await?;
+        assert_eq!(run3_status, "timed_out");
+
+        sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent).execute(pool).await?;
+        sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(runner).execute(pool).await?;
         sqlx::query("DELETE FROM users WHERE id = $1").bind(owner).execute(pool).await?;
         Ok(())
     }

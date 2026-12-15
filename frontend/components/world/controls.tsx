@@ -235,7 +235,7 @@ export function Segmented<T extends string | number>({
               onClick={() => !on && onChange(option.value)}
               className={cn(SEGMENT_ITEM, "relative isolate disabled:opacity-50", on ? "text-w-oninvert" : offClassName, itemClassName, option.className)}
             >
-              {on && <motion.span layoutId="knob" transition={SEGMENT_SPRING} aria-hidden className={cn("absolute inset-0 -z-10 rounded-md bg-w-invert", knobClassName)} />}
+              {on && <motion.span layoutId="knob" layoutDependency={value} transition={SEGMENT_SPRING} aria-hidden className={cn("absolute inset-0 -z-10 rounded-md bg-w-invert", knobClassName)} />}
               {typeof option.label === "function" ? option.label(on) : option.label}
             </button>
           );
@@ -486,6 +486,58 @@ export function CollapsibleDisclosure({
       <CollapsibleContent open={open} contentClassName={contentClassName}>
         {children}
       </CollapsibleContent>
+    </div>
+  );
+}
+
+const BAR_TRACK = "relative overflow-hidden rounded-[0.1875rem] bg-w-line/75";
+const BAR_FILL = "absolute inset-0 rounded-[inherit] transition-transform duration-500 ease-w-out motion-reduce:transition-none";
+const BAR_STEPS_MAX = 12;
+
+export function ProgressBar({
+  value,
+  max = 1,
+  steps,
+  label,
+  valueText,
+  size = "md",
+  fill = "bg-w-teal",
+  className,
+}: {
+  value: number;
+  max?: number;
+  steps?: number;
+  label: string;
+  valueText?: string;
+  size?: "sm" | "md";
+  fill?: string;
+  className?: string;
+}) {
+  const ratio = max > 0 ? Math.min(1, Math.max(0, value / max)) : 0;
+  const height = size === "sm" ? "h-1" : "h-1.5";
+  const aria = {
+    role: "progressbar" as const,
+    "aria-label": label,
+    "aria-valuemin": 0,
+    "aria-valuemax": max,
+    "aria-valuenow": Math.min(max, Math.max(0, value)),
+    "aria-valuetext": valueText,
+  };
+  if (steps && steps > 1 && steps <= BAR_STEPS_MAX) {
+    const filled = Math.round(ratio * steps);
+    return (
+      <div {...aria} className={cn("flex w-full gap-1", className)}>
+        {Array.from({ length: steps }, (_, i) => (
+          <span key={i} className={cn(BAR_TRACK, height, "flex-1")}>
+            <span className={cn(BAR_FILL, fill)} style={{ transform: i < filled ? "translateX(0)" : "translateX(-101%)" }} />
+          </span>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div {...aria} className={cn(BAR_TRACK, height, "w-full", className)}>
+      <span className={cn(BAR_FILL, fill)} style={{ transform: `translateX(${(ratio - 1) * 100}%)` }} />
     </div>
   );
 }

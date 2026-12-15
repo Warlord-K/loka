@@ -11,7 +11,7 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
+import { BAR_SEARCH, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
 import { MODAL_MOTION, POPOVER_MOTION, SCRIM_MOTION } from "./motion";
 import { CollapsibleContent } from "./controls";
 import { Keys } from "./keycap";
@@ -777,23 +777,24 @@ export function ListsPanel({
                 setView(id);
                 onNavigateList?.(null);
               }}
+              title={label}
               className={cn(
                 TAB,
                 shown === id ? TAB_ON : TAB_OFF,
               )}
             >
               <TabIcon size={15} weight={shown === id ? "fill" : "regular"} />
-              {label}
-              {count > 0 && <span className={TAB_COUNT}>{count}</span>}
+              <span className="sr-only @2xl:not-sr-only">{label}</span>
+              {count > 0 && <span className={cn(TAB_COUNT, "@max-xl:hidden!")}>{count}</span>}
             </button>
           ))}
-          <div className="ml-auto flex shrink-0 items-center gap-2 self-center pl-2">
+          <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2 self-center pl-2">
             {!creating && !(shown === "todos" && todosFailed) && (
-              <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className="w-40 @2xl:w-56" />
+              <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className={BAR_SEARCH} />
             )}
-            <ScopeToggle others={othersCount} className="group-data-tabs/app:hidden" />
-            <div className="hidden items-center gap-2 group-data-tabs/app:flex">
-              <ScopeToggle others={othersCount} />
+            <ScopeToggle others={othersCount} labelClassName="sr-only @4xl:not-sr-only" className="group-data-tabs/app:hidden" />
+            <div className="hidden shrink-0 items-center gap-2 group-data-tabs/app:flex">
+              <ScopeToggle others={othersCount} labelClassName="sr-only @4xl:not-sr-only" />
               <ReminderStack groups={reminders} now={now} by={by} canWrite={canWrite} onArchive={(...ids) => void archive(...ids)} />
               {canWrite && !listsEmptyHasCreate && (
                 <button
@@ -805,7 +806,7 @@ export function ListsPanel({
                     setCreating(true);
                     setView("lists");
                   }}
-                  className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg:w-auto @lg:px-3!")}
+                  className={cn(BTN_PRIMARY, "w-8 shrink-0 px-0! touch:w-10 @lg:w-auto @lg:px-3!")}
                 >
                   <Plus size={14} weight="bold" />
                   <span className="sr-only @lg:not-sr-only">New list</span>

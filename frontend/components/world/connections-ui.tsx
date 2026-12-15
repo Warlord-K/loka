@@ -32,7 +32,7 @@ import { WSelect } from "./controls";
 import { ErrorState } from "./error-ui";
 import { InfoNote, SettingsCard, SettingsGroup } from "./settings-shell";
 import { requestSetup } from "./setup-hint";
-import { BTN_DANGER, BTN_PRIMARY_SM, BTN_SECONDARY_SM, BTN_SM } from "./styles";
+import { BTN_DANGER, BTN_PRIMARY_SM, BTN_SECONDARY_SM, BTN_SM, CHAT_CARD, CHAT_CARD_ACTIONS, CHAT_CARD_ICON, CHAT_CARD_LINK, CHAT_CARD_TEXT, CHAT_CARD_TITLE } from "./styles";
 import { Shimmer } from "./work-ui";
 
 export function canonicalConnectorKey(raw: string): string {
@@ -112,8 +112,8 @@ export function ConnectCard({ provider }: { provider: string }) {
 
   if (query.isPending && !query.data) {
     return (
-      <span className="my-1.5 block rounded-lg border-2 border-w-line2 bg-w-card p-3">
-        <Shimmer className="text-w-xs text-w-muted">Checking connection...</Shimmer>
+      <span className={CHAT_CARD}>
+        <Shimmer className="text-w-xs text-w-muted">Checking connection</Shimmer>
       </span>
     );
   }
@@ -185,25 +185,25 @@ export function ConnectCard({ provider }: { provider: string }) {
   if (conn && conn.state === "connected") {
     const account = conn.external_account_email || conn.external_account_label;
     return (
-      <span className="my-1.5 flex items-start gap-2.5 rounded-lg border-2 border-w-line2 bg-w-card px-3 py-2.5 text-left">
-        <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md border border-w-line bg-w-paper">
+      <span className={cn(CHAT_CARD, "items-center py-2.5")}>
+        <span aria-hidden className={CHAT_CARD_ICON}>
           <ProviderIcon provider={spec.provider} size={15} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5 text-w-sm font-semibold text-w-strong">
+          <span className={cn(CHAT_CARD_TITLE, "flex items-center gap-1.5")}>
+            <span className="truncate" title={account ?? undefined}>{spec.name} is connected{account ? ` (${account})` : ""}</span>
             <CheckCircle size={14} weight="fill" className="shrink-0 text-w-ok" />
-            {spec.name} is connected{account ? ` (${account})` : ""}
           </span>
-          <span className="mt-0.5 block text-w-xs text-w-text2">
+          <span className={CHAT_CARD_TEXT}>
             {conn.agents.length > 0
-              ? `${conn.agents.length} ${conn.agents.length === 1 ? "agent has" : "agents have"} access.`
-              : "Grant an agent access in Settings > Connections."}
+              ? `${conn.agents.length} ${conn.agents.length === 1 ? "agent has" : "agents have"} access`
+              : "No agent has access yet"}
           </span>
         </span>
         <button
           type="button"
           onClick={() => requestSetup("connections")}
-          className={BTN_SECONDARY_SM}
+          className={cn(BTN_SECONDARY_SM, "shrink-0")}
         >
           Manage
           <ArrowRight size={12} weight="bold" />
@@ -214,19 +214,16 @@ export function ConnectCard({ provider }: { provider: string }) {
 
   if (conn && conn.state === "pending") {
     return (
-      <span className="my-1.5 block rounded-lg border-2 border-w-line2 bg-w-card p-3 text-left">
-        <span className="flex items-start gap-2.5">
-          <ProviderIcon provider={spec.provider} size={18} />
-          <span className="min-w-0 flex-1">
-            <span className="block text-w-sm font-semibold text-w-strong">
-              Finish signing in to {spec.name}
-            </span>
-            <span className="mt-0.5 block text-w-xs leading-relaxed text-w-text2">
-              {conn.external_account_label || "Complete sign-in when an agent first uses it, then mark connected."}
-            </span>
-          </span>
+      <span className={CHAT_CARD}>
+        <span aria-hidden className={CHAT_CARD_ICON}>
+          <ProviderIcon provider={spec.provider} size={15} />
         </span>
-        <span className="mt-2.5 flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1">
+          <span className={CHAT_CARD_TITLE}>Finish signing in to {spec.name}</span>
+          <span className={CHAT_CARD_TEXT}>
+            {conn.external_account_label || "Sign in when an agent first uses it, then mark it connected."}
+          </span>
+        <span className={CHAT_CARD_ACTIONS}>
           <button
             type="button"
             disabled={busy}
@@ -239,17 +236,17 @@ export function ConnectCard({ provider }: { provider: string }) {
           <button
             type="button"
             onClick={() => requestSetup("connections")}
-            className={BTN_SECONDARY_SM}
+            className={CHAT_CARD_LINK}
           >
             Manage
-            <ArrowRight size={12} weight="bold" />
           </button>
         </span>
         {error && (
-          <span role="alert" className="mt-2 block text-w-xs text-w-danger">
+          <span role="alert" className="mt-1.5 block text-w-xs text-w-danger">
             {error}
           </span>
         )}
+        </span>
       </span>
     );
   }
@@ -257,23 +254,14 @@ export function ConnectCard({ provider }: { provider: string }) {
   const needsReauth = conn?.state === "needs_reauth";
 
   return (
-    <span role="group" aria-label={`Connect ${spec.name}`} className="my-1.5 block rounded-lg border-2 border-w-line2 bg-w-card p-3 text-left">
-      <span className="flex items-start gap-2.5">
-        {needsReauth ? (
-          <WarningCircle size={18} weight="fill" className="mt-0.5 shrink-0 text-w-warn" />
-        ) : (
-          <ProviderIcon provider={spec.provider} size={18} />
-        )}
-        <span className="min-w-0 flex-1">
-          <span className="block text-w-sm font-semibold text-w-strong">
-            {needsReauth ? `Reconnect ${spec.name}` : `Connect ${spec.name}`}
-          </span>
-          <span className="mt-0.5 block text-w-xs leading-relaxed text-w-text2">
-            {needsReauth && conn?.last_error ? conn.last_error : spec.summary}
-          </span>
-        </span>
+    <span role="group" aria-label={`Connect ${spec.name}`} className={CHAT_CARD}>
+      <span aria-hidden className={cn(CHAT_CARD_ICON, needsReauth && "text-w-warn")}>
+        {needsReauth ? <WarningCircle size={15} weight="fill" /> : <ProviderIcon provider={spec.provider} size={15} />}
       </span>
-      <span className="mt-2.5 flex flex-wrap items-center gap-2">
+      <span className="min-w-0 flex-1">
+        <span className={CHAT_CARD_TITLE}>{needsReauth ? `Reconnect ${spec.name}` : `Connect ${spec.name}`}</span>
+        <span className={CHAT_CARD_TEXT}>{needsReauth && conn?.last_error ? conn.last_error : spec.summary}</span>
+      <span className={CHAT_CARD_ACTIONS}>
         <button
           type="button"
           disabled={busy}
@@ -281,7 +269,7 @@ export function ConnectCard({ provider }: { provider: string }) {
           className={BTN_PRIMARY_SM}
         >
           <LinkSimple size={13} weight="bold" />
-          {busy ? "Connecting..." : needsReauth ? `Reconnect ${spec.name}` : `Connect ${spec.name}`}
+          {busy ? <Shimmer>Connecting</Shimmer> : needsReauth ? "Reconnect" : "Connect"}
         </button>
         {spec.auth_mode === "mcp_oauth" && spec.api_key_env && (
           <button
@@ -297,21 +285,22 @@ export function ConnectCard({ provider }: { provider: string }) {
         <button
           type="button"
           onClick={() => requestSetup("connections")}
-          className="text-w-xs font-semibold text-w-muted hover:text-w-strong"
+          className={CHAT_CARD_LINK}
         >
           Connections
         </button>
       </span>
       {fallbackNote && (
-        <span className="mt-2 block rounded-md border-2 border-w-line bg-w-field px-2.5 py-2 text-w-xs text-w-text2">
+        <span className="mt-2 block rounded-md border border-w-line bg-w-field px-2.5 py-2 text-w-xs text-w-text2">
           {fallbackNote}
         </span>
       )}
       {error && (
-        <span role="alert" className="mt-2 block text-w-xs text-w-danger">
+        <span role="alert" className="mt-1.5 block text-w-xs text-w-danger">
           {error}
         </span>
       )}
+      </span>
     </span>
   );
 }

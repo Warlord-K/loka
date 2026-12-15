@@ -10,7 +10,7 @@ import type { WorldAgent } from "@/lib/world";
 import { RichText } from "./chat-kit";
 import { EmbedView, embedFromHref } from "./embeds";
 import { BTN, BTN_PRIMARY_SM, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
-import { WSelect } from "./controls";
+import { ProgressBar, WSelect } from "./controls";
 import { ChartView } from "./ui-chart";
 import { DiffView } from "./diff-view";
 import { GanttView } from "./ui-gantt";
@@ -60,12 +60,7 @@ function Bar({ value, label }: { value: number; label?: string }) {
     return () => cancelAnimationFrame(id);
   }, [target]);
   return (
-    <div className="h-1.5 overflow-hidden rounded-sm bg-w-line" role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} aria-label={label ?? "Progress"}>
-      <div
-        className="h-full rounded-sm bg-w-ok transition-[width] duration-500 ease-w-out motion-reduce:transition-none"
-        style={{ width: `${shown}%` }}
-      />
-    </div>
+    <ProgressBar value={shown} max={100} fill="bg-w-ok" label={label ?? "Progress"} valueText={`${Math.round(target)}%`} />
   );
 }
 
@@ -144,7 +139,7 @@ const { registry } = defineRegistry(uiCatalog, {
       <span className={cn("w-fit", BADGE_TONE[props.tone ?? "normal"])}>{props.label}</span>
     ),
     Table: ({ props }) => {
-      if (props.rows.length === 0) return <ListEmpty className="rounded-lg border-2 border-dashed border-w-line bg-w-paper">Nothing to show yet.</ListEmpty>;
+      if (props.rows.length === 0) return <ListEmpty className="rounded-lg border border-dashed border-w-line2 bg-w-paper">Nothing to show yet.</ListEmpty>;
       return (
         <WorldDataTable
           ariaLabel="Data table"

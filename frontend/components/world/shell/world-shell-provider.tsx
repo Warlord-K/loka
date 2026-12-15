@@ -38,7 +38,7 @@ import { OPEN_WORKSPACE } from "@/lib/workspace-layout";
 import { channelLabel, channelSide, sideTarget, tabQuoteTarget } from "@/lib/side-target";
 import { presenceMounted } from "@/lib/terminal-close";
 import { deviceChoices } from "@/lib/terminal-layout";
-import { isViewTab, type ViewTab } from "@/lib/view-tabs";
+import { isViewTab, OPEN_VIEW_EVENT, type ViewTab } from "@/lib/view-tabs";
 import { residentFor, worldApi, type WorldAgent } from "@/lib/world";
 import { dedupeAgentJobs } from "@/lib/world-jobs";
 import type { WorldStartupSnapshot } from "@/lib/world-startup";
@@ -738,7 +738,8 @@ function useWorldShellValue({
   const closeFrontTab = useRef<() => void>(() => {});
   closeFrontTab.current = () => {
     const state = companionRef.current;
-    const key = tabbed && companionStore.newTabReady.current ? activeTabInPane(state.panes[state.focus])?.key : null;
+    const pane = state.panes[state.focus];
+    const key = tabbed && companionStore.newTabReady.current && pane ? activeTabInPane(pane)?.key : null;
     if (key && companionStore.canCloseTab(state, key)) closeCompanionTab(key);
     else void desktopApi.closeWindow().catch(() => {});
   };
@@ -845,6 +846,15 @@ function useWorldShellValue({
     if (engine.started || engine.immersive || nav.windowOpen || companionStore.resumeMain.current || engine.onboardingFinishing.current) return;
     nav.openHomeDefault();
   }, [me, mainId, engine.started, engine.immersive, nav.windowOpen]);
+
+  useEffect(() => {
+    const onOpenView = (event: Event) => {
+      const view = (event as CustomEvent<ViewTab>).detail;
+      if (isViewTab(view) || view === "settings") nav.openViewRef.current(view);
+    };
+    window.addEventListener(OPEN_VIEW_EVENT, onOpenView);
+    return () => window.removeEventListener(OPEN_VIEW_EVENT, onOpenView);
+  }, []);
 
   useEffect(() => {
     if (!engine.inside && !engine.engineReady) return;

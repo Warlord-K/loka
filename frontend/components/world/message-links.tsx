@@ -291,7 +291,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
   };
   if (link === null) {
     return (
-      <span title="This message is gone, or you cannot open it" className="rounded-md border-2 border-dashed border-w-line2 px-1.5 text-w-xs text-w-muted">
+      <span title="This message is gone, or you cannot open it" className="rounded-md border border-dashed border-w-line2 px-1.5 text-w-xs text-w-muted">
         {label || "a message you cannot open"}
       </span>
     );
@@ -325,7 +325,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
         {...sourceProps}
         onClick={open}
         disabled={!link}
-        className="inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border-2 border-w-ink bg-w-sand px-1.5 py-px align-middle text-w-xs font-semibold text-w-warn shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,background-color] duration-100 hover:bg-w-field active:translate-y-px"
+        className="inline-flex max-w-[min(22rem,80vw)] items-center gap-1 rounded-md border border-w-line2 bg-w-sand/70 px-1.5 py-px align-middle text-w-xs font-semibold text-w-text2 transition-[border-color,background-color,color] duration-150 ease-w-out hover:border-w-ink/40 hover:bg-w-sand hover:text-w-strong"
       >
         <ArrowBendUpLeft size={12} weight="bold" className="shrink-0" />
         <span className="truncate">{text}</span>
@@ -333,7 +333,7 @@ export function MessageLink({ reference, label, card = false }: { reference: str
       {link && (
         <span
           role="tooltip"
-          className="pointer-events-none invisible absolute bottom-full left-0 z-30 mb-1.5 flex w-72 max-w-[80vw] flex-col gap-1 rounded-lg border-2 border-w-ink bg-w-card p-2 text-left font-normal opacity-0 shadow-[0_3px_0_rgb(var(--w-ink))] transition-opacity duration-150 group-focus-within/link:visible group-focus-within/link:opacity-100 group-hover/link:visible group-hover/link:opacity-100 [@media(hover:none)]:hidden"
+          className="pointer-events-none invisible absolute bottom-full left-0 z-30 mb-1.5 flex w-72 max-w-[80vw] flex-col gap-1 rounded-lg border border-w-line2 bg-w-paper p-2.5 text-left font-normal opacity-0 shadow-[0_1px_2px_rgb(var(--w-ink)/0.1),0_12px_32px_-10px_rgb(var(--w-ink)/0.4)] transition-opacity duration-150 group-focus-within/link:visible group-focus-within/link:opacity-100 group-hover/link:visible group-hover/link:opacity-100 [@media(hover:none)]:hidden"
         >
           <Byline link={link} />
           <span className="line-clamp-4 text-w-sm leading-snug text-w-text">{plainExcerpt(link.excerpt) || "(no text)"}</span>

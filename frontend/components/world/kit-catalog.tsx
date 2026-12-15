@@ -20,7 +20,7 @@ import { ErrorState } from "./error-ui";
 import { EmptyState } from "./settings-shell";
 import { requestSetup } from "./setup-hint";
 import { Shimmer } from "./shimmer";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FOCUS, INPUT } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHAT_CARD, CHAT_CARD_ACTIONS, CHAT_CARD_ICON, CHAT_CARD_TEXT, CHAT_CARD_TITLE, CHUNKY, FOCUS, INPUT } from "./styles";
 
 const EMPTY_CATALOG: CatalogItemView[] = [];
 
@@ -459,8 +459,8 @@ export function CatalogCard({ slug }: { slug: string }) {
 
   if (query.isPending && !query.data) {
     return (
-      <span className="my-1.5 block w-full max-w-[min(100%,34rem)] rounded-xl border-2 border-w-ink bg-w-card px-3.5 py-3 shadow-[0_2px_0_rgb(var(--w-ink))]">
-        <Shimmer className="text-w-xs text-w-muted">Checking catalog...</Shimmer>
+      <span className={CHAT_CARD}>
+        <Shimmer className="text-w-xs text-w-muted">Checking catalog</Shimmer>
       </span>
     );
   }
@@ -519,9 +519,8 @@ export function CatalogCard({ slug }: { slug: string }) {
   };
 
   return (
-    <span className="my-1.5 block w-full max-w-[min(100%,34rem)] rounded-xl border-2 border-w-ink bg-w-card px-3.5 py-3 text-left shadow-[0_2px_0_rgb(var(--w-ink))]">
-      <span className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-w-line bg-w-paper text-w-strong">
+    <span className={CHAT_CARD}>
+        <span aria-hidden className={CHAT_CARD_ICON}>
           {IntegrationMark({ id: item.connector_provider ?? item.slug, size: 15, className: "text-w-strong" }) ??
             (item.kind === "skill" ? (
               <BookOpen size={15} weight="duotone" />
@@ -531,23 +530,21 @@ export function CatalogCard({ slug }: { slug: string }) {
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-baseline gap-x-2">
-            <span className="text-w-sm font-semibold text-w-strong">{item.name}</span>
+            <span className={cn(CHAT_CARD_TITLE, "inline")}>{item.name}</span>
             <span className="text-w-2xs font-medium text-w-muted">
               {item.kind === "skill" ? "Skill" : "MCP server"} · {CATALOG_CATEGORY_LABELS[item.category]}
             </span>
           </span>
-          <span className="mt-0.5 block text-w-xs leading-relaxed text-w-text2">{item.summary}</span>
+          <span className={cn(CHAT_CARD_TEXT, "line-clamp-2")} title={item.summary}>{item.summary}</span>
           {item.missing_keys.length > 0 && !item.installed && (
             <span className="mt-1 block font-mono text-w-2xs text-w-warn">
-              Needs {item.missing_keys.join(", ")} in Settings &gt; Keys
+              Needs {item.missing_keys.join(", ")}
             </span>
           )}
-        </span>
-      </span>
 
-      <span className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-dashed border-w-line pt-2.5">
+      <span className={CHAT_CARD_ACTIONS}>
         {item.installed ? (
-          <span className="inline-flex h-8 items-center gap-1.5 text-w-xs font-semibold text-w-ok">
+          <span className="inline-flex h-7 items-center gap-1.5 px-1 text-w-xs font-semibold text-w-ok">
             <CheckCircle size={15} weight="fill" />
             {serverOauth ? "Connected" : "Installed"}
           </span>
@@ -558,7 +555,7 @@ export function CatalogCard({ slug }: { slug: string }) {
             onClick={() => void runInstall()}
             className={BTN_PRIMARY_SM}
           >
-            {busy ? "Connecting..." : `Connect ${item.name}`}
+            {busy ? <Shimmer>Connecting</Shimmer> : "Connect"}
           </button>
         ) : item.missing_keys.length > 0 ? (
           <button
@@ -567,7 +564,7 @@ export function CatalogCard({ slug }: { slug: string }) {
             className={BTN_PRIMARY_SM}
           >
             <Key size={13} weight="bold" />
-            Add key in Settings
+            Add key
             <ArrowRight size={12} weight="bold" />
           </button>
         ) : (
@@ -577,7 +574,7 @@ export function CatalogCard({ slug }: { slug: string }) {
             onClick={() => void runInstall()}
             className={BTN_PRIMARY_SM}
           >
-            {busy ? "Installing..." : "Install"}
+            {busy ? <Shimmer>Installing</Shimmer> : "Install"}
           </button>
         )}
         {item.installed && serverOauth && (
@@ -592,8 +589,9 @@ export function CatalogCard({ slug }: { slug: string }) {
         )}
       </span>
 
-      {note && <span className="mt-2 block text-w-xs text-w-text2">{note}</span>}
-      {error && <span className="mt-2 block text-w-xs text-w-danger">{error}</span>}
+      {note && <span className="mt-1.5 block text-w-xs text-w-text2">{note}</span>}
+      {error && <span role="alert" className="mt-1.5 block text-w-xs text-w-danger">{error}</span>}
+        </span>
     </span>
   );
 }

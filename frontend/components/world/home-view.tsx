@@ -21,11 +21,13 @@ import { awayFor, AWAY_AFTER_MS } from "@/lib/away";
 import { homeComposerLayout } from "@/lib/home-composer";
 import { TEACH_ME_FLOWS, type TeachMeKey } from "@/lib/teach-me";
 import { isWelcomePage, openWelcome, welcomeRead, WELCOME_READ_EVENT } from "@/lib/welcome";
+import { requestView } from "@/lib/view-tabs";
 import { qk } from "@/lib/query-keys";
 import { requestSetup, useReadiness } from "./setup-hint";
 import { useTabTitle } from "./tab-title";
 import { AgentFace } from "./channel-ui";
-import { WSelect } from "./controls";
+import { LokaMark } from "./loka-mark";
+import { ProgressBar, WSelect } from "./controls";
 import Glide from "./glide";
 import { Shimmer } from "./shimmer";
 import { useInputTags } from "./chat-input-anchors";
@@ -82,7 +84,7 @@ const TRIES: Try[] = [
 
 const TEACH_ME_ICONS: Record<TeachMeKey, Icon> = {
   quest: Scroll,
-  rules: Scroll,
+  rules: ListChecks,
   schedules: Clock,
   pages: FileText,
   tools: TerminalWindow,
@@ -451,8 +453,10 @@ export function HomeView({
   const guideSteps = useMemo<GuideStep[]>(() => {
     const tried = new Set(progress?.tried ?? []);
     return [
+      { key: "setup", title: "Set up Loka", line: "Your agent and your look are ready.", icon: Check, done: true, cta: "", run: () => {} },
       { key: "welcome", title: "Read the welcome guide", line: "A two-minute tour of how Loka works.", icon: Compass, done: readWelcome, cta: "Open", run: () => void openWelcome(welcomePage) },
       { key: "connect", title: "Connect your tools", line: "GitHub, Slack, Linear, Notion and more.", icon: Plugs, done: toolsLinked, cta: "Connect", run: () => requestSetup("connections") },
+      { key: "team", title: "Build your team", line: "Add coders and a reviewer in one click.", icon: UsersThree, done: agents.length > 1, cta: "Open", run: () => requestView("agents") },
       ...TEACH_ME_FLOWS.filter((flow) => flow.key !== "tools").map((flow) => ({
         key: flow.key,
         title: flow.title,
@@ -463,7 +467,7 @@ export function HomeView({
         run: () => void startTeachMeRef.current(flow.key, flow.prompt),
       })),
     ];
-  }, [progress, readWelcome, toolsLinked, welcomePage]);
+  }, [progress, readWelcome, toolsLinked, welcomePage, agents.length]);
   const guideRelevant = (progress?.untried ?? []).some((key) => key !== "tools") || (welcomePage !== null && !readWelcome);
   const showGuide = guideWanted && guideRelevant && guideSteps.some((step) => !step.done);
   const startTeachMe = async (key: string, prompt: string) => {
@@ -847,7 +851,9 @@ type GuideStep = { key: string; title: string; line: string; icon: Icon; done: b
 
 function GettingStarted({ agentName, steps, starting, locked, grow, onDismiss }: { agentName: string; steps: GuideStep[]; starting: string | null; locked: boolean; grow: boolean; onDismiss?: () => void }) {
   const done = steps.filter((step) => step.done).length;
-  const total = Math.max(1, steps.length);
+  const welcome = steps.find((step) => step.key === "welcome" && !step.done) ?? null;
+  const rest = steps.filter((step) => step.key !== "welcome" && step.key !== "setup");
+  const setupDone = steps.some((step) => step.key === "setup" && step.done);
   return (
     <motion.section
       aria-labelledby="home-guide"
@@ -867,7 +873,7 @@ function GettingStarted({ agentName, steps, starting, locked, grow, onDismiss }:
               {done} of {steps.length}
             </span>
           </div>
-          <p className="mt-0.5 text-pretty text-w-xs text-w-muted">A few quick wins with {agentName}. Each one ticks itself off.</p>
+          <p className="mt-0.5 text-pretty text-w-xs text-w-muted">{setupDone ? "Setup is done. " : ""}A few quick wins with {agentName}. Each one ticks itself off.</p>
         </div>
         {onDismiss && (
           <button
@@ -881,18 +887,28 @@ function GettingStarted({ agentName, steps, starting, locked, grow, onDismiss }:
           </button>
         )}
       </div>
-      <div
-        role="progressbar"
-        aria-label="Getting started progress"
-        aria-valuemin={0}
-        aria-valuemax={steps.length}
-        aria-valuenow={done}
-        className="mt-3 h-2.5 overflow-hidden rounded-[0.1875rem] border-[1.5px] border-w-ink bg-w-field p-px"
-      >
-        <span className="block h-full origin-left rounded-[0.0625rem] bg-w-teal transition-transform duration-500 ease-w-out motion-reduce:transition-none" style={{ transform: `scaleX(${done / total})` }} />
-      </div>
+      <ProgressBar value={done} max={steps.length} steps={steps.length} label="Getting started progress" valueText={`${done} of ${steps.length} done`} className="mt-3" />
+      {welcome && (
+        <button
+          type="button"
+          onClick={welcome.run}
+          className={cn("group/welcome mt-3 flex w-full items-center gap-3.5 rounded-lg border-2 border-w-ink bg-w-paper px-3.5 py-3 text-left shadow-[0_2px_0_rgb(var(--w-ink))] transition-colors duration-150 hover:bg-w-card", FOCUS, "focus-visible:ring-offset-0")}
+        >
+          <span aria-hidden className="grid size-11 shrink-0 place-items-center rounded-xl border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]">
+            <LokaMark className="size-7" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className={cn(PIXEL, "block truncate text-w-base leading-tight text-w-strong")}>Welcome to Loka</span>
+            <span className="mt-1 block text-pretty text-w-xs leading-relaxed text-w-muted">How Loka works, where everything is, and the docs to read next. About two minutes.</span>
+          </span>
+          <span className={cn(BTN_PRIMARY_SM, "hidden shrink-0 @md/home:inline-flex")}>
+            Open the guide
+            <ArrowRight size={12} weight="bold" />
+          </span>
+        </button>
+      )}
       <ul className="mt-3 grid grid-cols-1 gap-1 @3xl/home:grid-cols-2 @3xl/home:gap-x-3">
-        {steps.map((step) => {
+        {rest.map((step) => {
           const busy = starting === step.key;
           return (
             <li key={step.key}>

@@ -900,10 +900,10 @@ impl WorldStore {
 
     pub async fn request_stop(&self, run_id: Uuid, by: &str) -> Result<Option<bool>> {
         let mut tx = self.pool.begin().await?;
-        let Some(on_runner) = sqlx::query_scalar::<_, bool>(
+        let Some((on_runner, kind)) = sqlx::query_as::<_, (bool, String)>(
             "UPDATE session_runs SET stop_requested_by = $2
              WHERE id = $1 AND status = 'running'
-             RETURNING lease_id IS NOT NULL",
+             RETURNING lease_id IS NOT NULL, kind",
         )
         .bind(run_id)
         .bind(by)
@@ -912,7 +912,9 @@ impl WorldStore {
         else {
             return Ok(None);
         };
-        crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, &format!("Stopped by {by}")).await?;
+        if !super::is_internal_check_kind(&kind) {
+            crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, &format!("Stopped by {by}")).await?;
+        }
         sqlx::query("SELECT pg_notify('session_runs', $1)")
             .bind(run_id.to_string())
             .execute(&mut *tx)
@@ -931,16 +933,16 @@ impl WorldStore {
 
     pub async fn stop_runner_run(&self, run_id: Uuid, error: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        let runner_id = sqlx::query_scalar::<_, Option<Uuid>>(
+        let row = sqlx::query_as::<_, (Option<Uuid>, String)>(
             "UPDATE session_runs SET status = 'failed', error = $2, finished_at = NOW(), waiting_for = NULL
              WHERE id = $1 AND status = 'running' AND lease_id IS NOT NULL
-             RETURNING runner_id",
+             RETURNING runner_id, kind",
         )
         .bind(run_id)
         .bind(error)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some(runner_id) = runner_id else {
+        let Some((runner_id, kind)) = row else {
             tx.rollback().await?;
             return Ok(false);
         };
@@ -951,9 +953,14 @@ impl WorldStore {
         .bind(run_id)
         .execute(&mut *tx)
         .await?;
-        crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, error).await?;
+        if !super::is_internal_check_kind(&kind) {
+            crate::conditional_schedules::cancel_quest_waits_for_run_in(&mut tx, run_id, error).await?;
+        }
         notify_run_channels(&mut tx, run_id, runner_id).await?;
         tx.commit().await?;
+        if super::is_internal_check_kind(&kind) {
+            self.settle_stopped_check(run_id, &kind, &crate::cli_errors::describe(error)).await?;
+        }
         Ok(true)
     }
 

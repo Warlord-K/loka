@@ -18,7 +18,7 @@ import { RelativeTime } from "../relative-time";
 import { ownsAgent, ScopeToggle, useEveryone } from "../scope";
 import { CLOSE_BTN, EmptyStage, EmptyState, WindowHeader } from "../settings-shell";
 import { StarterTeamCard, prefetchStarterPlan } from "../starter-team-ui";
-import { BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, PANEL, PILL_NEUTRAL, SECTION_TITLE, TAB, TAB_COUNT, TAB_OFF, TAB_ON, VIEW_TABS, WINDOW } from "../styles";
+import { BAR_SEARCH, BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, PANEL, PILL_NEUTRAL, SECTION_TITLE, TAB, TAB_COUNT, TAB_OFF, TAB_ON, VIEW_TABS, WINDOW } from "../styles";
 import { TeamsView } from "../teams-ui";
 import { Shimmer, STATUS_LABEL, StatusMark } from "../work-ui";
 import { useEscape } from "./helpers";
@@ -268,23 +268,24 @@ export function Board({
             onClick={() => {
               onViewChange(v);
             }}
+            title={label}
             className={cn(TAB, view === v ? TAB_ON : TAB_OFF)}
           >
             <TabIcon size={15} weight={view === v ? "fill" : "regular"} />
-            {label}
-            {count > 0 && <span className={TAB_COUNT}>{count}</span>}
+            <span className="sr-only @2xl:not-sr-only">{label}</span>
+            {count > 0 && <span className={cn(TAB_COUNT, "@max-xl:hidden!")}>{count}</span>}
           </button>
         ))}
-        <div className="ml-auto flex shrink-0 items-center gap-2 self-center pl-2">
+        <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2 self-center pl-2">
           {view === "residents" && agents.length > 0 && (
             <>
               {agentFilter && (
-                <span className="hidden text-w-xs tabular-nums text-w-muted @2xl:inline">
+                <span className="hidden shrink-0 text-w-xs tabular-nums text-w-muted @4xl:inline">
                   {filteredAgents.length} of {agents.length}
                 </span>
               )}
-              <FilterField value={agentFilter} onChange={setAgentFilter} placeholder="Filter agents" className="w-40 @2xl:w-56" />
-              <ScopeToggle others={othersAgents} />
+              <FilterField value={agentFilter} onChange={setAgentFilter} placeholder="Filter agents" className={BAR_SEARCH} />
+              <ScopeToggle others={othersAgents} labelClassName="sr-only @4xl:not-sr-only" />
             </>
           )}
           {showHeaderCreate && (
@@ -293,7 +294,7 @@ export function Board({
               onClick={triggerAgentsCreate}
               aria-label={view === "teams" ? "New team" : "New agent"}
               title={view === "teams" ? "New team" : "New agent"}
-              className={cn(BTN_PRIMARY, "hidden! w-8 px-0! touch:w-10 @lg:w-auto @lg:px-3! group-data-tabs/app:inline-flex!")}
+              className={cn(BTN_PRIMARY, "hidden! w-8 shrink-0 px-0! touch:w-10 @lg:w-auto @lg:px-3! group-data-tabs/app:inline-flex!")}
             >
               <Plus size={14} weight="bold" />
               <span className="sr-only @lg:not-sr-only">{view === "teams" ? "New team" : "New agent"}</span>
@@ -423,8 +424,9 @@ export function Board({
                                     {agentSpend && <span className="min-w-0 truncate font-mono text-w-3xs tabular-nums">· {agentSpend}</span>}
                                   </span>
                                 </span>
-                                <span aria-hidden className="grid size-7 shrink-0 place-items-center self-start rounded-md text-w-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 touch:opacity-100">
-                                  <ChatCircleDots size={16} weight="bold" />
+                                <span aria-hidden className="inline-flex h-7 shrink-0 items-center gap-1.5 self-start rounded-md border border-w-line2 bg-w-paper px-2 text-w-xs font-semibold text-w-text2 transition-colors duration-150 group-hover:border-w-ink group-hover:bg-w-card group-hover:text-w-strong group-focus-visible:border-w-ink">
+                                  <ChatCircleDots size={14} weight="bold" />
+                                  Message
                                 </span>
                               </span>
                               <span className="block min-h-[2lh] text-w-xs leading-snug text-w-text2">
