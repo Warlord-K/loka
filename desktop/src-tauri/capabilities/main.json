@@ -18,6 +18,7 @@
     "allow-desktop-status",
     "allow-terminal-fonts",
     "allow-pair-device",
+    "allow-close-window",
     "allow-pause-runner",
     "allow-resume-runner",
     "allow-disconnect-device",

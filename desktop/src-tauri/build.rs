@@ -50,6 +50,7 @@ fn main() {
                 "desktop_status",
                 "terminal_fonts",
                 "pair_device",
+                "close_window",
                 "pause_runner",
                 "resume_runner",
                 "disconnect_device",

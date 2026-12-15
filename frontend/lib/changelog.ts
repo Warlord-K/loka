@@ -7,8 +7,11 @@ export type ChangelogEntry = {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-15",
-    title: "Choose your terminal font",
-    items: ["**Terminal font**: choose an installed monospace font in Settings > Terminal. The change applies across the Terminal tab, Workshop and canvases while your shells keep running."],
+    title: "Choose your terminal font and Cmd W closes the tab in front",
+    items: [
+      "**Terminal font**: choose an installed monospace font in Settings > Terminal. The change applies across the Terminal tab, Workshop and canvases while your shells keep running.",
+      "**Cmd W closes the tab in front**: it closes the focused tab or split instead of hiding the whole window, and falls back to closing the window only when no tab can close.",
+    ],
   },
   {
     date: "2026-12-14",
