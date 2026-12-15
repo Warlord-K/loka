@@ -43,6 +43,9 @@ class MockTerminal {
 
   loadAddon() {}
   open() {}
+  registerCharacterJoiner(join) {
+    this.joinCharacters = join;
+  }
   reset() {}
   write() {}
   writeln() {}
@@ -175,6 +178,7 @@ globalThis.WebSocket = MockWebSocket;
 const mockedModules = new Map([
   ["@xterm/xterm", moduleUrl(`export const Terminal = globalThis.__terminalShellMocks.Terminal;`)],
   ["@xterm/addon-fit", moduleUrl(`export const FitAddon = globalThis.__terminalShellMocks.FitAddon;`)],
+  ["@/lib/desktop", moduleUrl(`export const isDesktopApp = () => globalThis.__terminalShellMocks.desktop;`)],
   ["@/lib/terminal-keys", moduleUrl(`export function bindTerminalKeys() {}`)],
   ["@/lib/world", moduleUrl(`export const worldApi = globalThis.__terminalShellMocks.worldApi;`)],
   ["./workbench/bridge", moduleUrl(`export const wb = globalThis.__terminalShellMocks.wb;`)],
@@ -264,6 +268,29 @@ test("resize observations fit once per frame", async () => {
   assert.equal(frames.size, 1);
   flushFits();
   assert.equal(fitter.fits, before + 1);
+  instance.dispose();
+});
+
+test("desktop shells use DOM font metrics and preserve flag cell ranges", (context) => {
+  resetMocks();
+  const canvas = Object.getOwnPropertyDescriptor(window, "OffscreenCanvas");
+  class OffscreenCanvas {}
+  Object.defineProperty(window, "OffscreenCanvas", { configurable: true, value: OffscreenCanvas });
+  mocks.desktop = true;
+  context.after(() => {
+    mocks.desktop = false;
+    if (canvas) Object.defineProperty(window, "OffscreenCanvas", canvas);
+    else Reflect.deleteProperty(window, "OffscreenCanvas");
+  });
+  const open = context.mock.method(MockTerminal.prototype, "open", () => {
+    assert.equal(window.OffscreenCanvas, undefined);
+  });
+  const { instance } = shell("desktop-pane");
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(window.OffscreenCanvas, OffscreenCanvas);
+  const text = "😀 🇺🇸 👩‍💻 🇰🇷";
+  const flags = instance.term.joinCharacters(text).map(([start, end]) => text.slice(start, end));
+  assert.deepEqual(flags, ["🇺🇸", "🇰🇷"]);
   instance.dispose();
 });
 
