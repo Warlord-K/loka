@@ -20,7 +20,7 @@ import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./lo
 import { causeLabel, dayLabel, draftDecision, formatDateTime, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type PersistentSummary, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHOICE, CHOICE_TONE, CHUNKY, FIELD, FIELD_FOCUS_WITHIN, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
 import { CollapsibleSwap, MENU, ProgressBar, WSelect } from "./controls";
-import { CLI_EFFORTS, CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
+import { CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useAgentEfforts, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
 import { GitHubMark } from "../brand-marks";
 import { OpenWorkshop } from "./workbench/open-workshop";
@@ -2501,8 +2501,9 @@ export function useTurnOptions(agent: WorldAgent) {
       } catch {}
       return next;
     });
-  const allowedEfforts = CLI_EFFORTS[agent.cli] ?? [];
-  const validEffort = options.effort && allowedEfforts.some((item) => item.value === options.effort) ? options.effort : undefined;
+  const { backends } = useBackendCatalog();
+  const { levels: allowedEfforts } = useAgentEfforts(agent.id, agent.cli, options.model || agent.model, backends);
+  const validEffort = options.effort && allowedEfforts.includes(options.effort) ? options.effort : undefined;
   const effective: TurnOptions | undefined =
     options.model || validEffort || options.fast
       ? { model: options.model || undefined, effort: validEffort, fast: Boolean(options.fast) }
@@ -2585,6 +2586,7 @@ export function TurnControls({
   const targetCli = agent.pending_switch?.cli ?? agent.cli;
   const { models: ompModels, loading: ompLoading } = useOmpAgentModels(agent.id, agent.cli);
   const models = cliModelsFor(agent.cli, backends, ompModels);
+  const { levels: effortLevels } = useAgentEfforts(agent.id, agent.cli, options.model || agent.model, backends);
   const fastable = agent.cli === "claude" || agent.cli === "codex";
   const switchCli = async (cli: string) => {
     if (cli === targetCli || !onAgentUpdated) return;
@@ -2638,6 +2640,8 @@ export function TurnControls({
       </div>
       <EffortControl
         cli={agent.cli}
+        levels={effortLevels}
+        defaultEffort={agent.reasoning_effort}
         value={options.effort ?? ""}
         onChange={(v) => onChange({ effort: v })}
         compact={compact}
@@ -2695,6 +2699,8 @@ export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; 
   const cli = choice.cli || agent.cli;
   const own = cli === agent.cli;
   const models = cliModelsFor(cli, backends);
+  const asideModel = choice.model || (own ? agent.model : backends[cli]?.default_model);
+  const { levels: effortLevels } = useAgentEfforts(agent.id, cli, asideModel, backends);
   return (
     <div className="flex flex-nowrap items-center gap-0.5 overflow-x-auto border-b border-w-line bg-w-sand/25 px-1.5 py-1 text-w-xs text-w-muted scrollbar-none [&::-webkit-scrollbar]:hidden *:shrink-0 @[24rem]/composer:gap-1 @[28rem]/composer:gap-1.5 @2xl/composer:flex-wrap @2xl/composer:overflow-visible">
       <span className="flex" title="Another CLI starts from notes, not full memory">
@@ -2728,6 +2734,8 @@ export function AsideControls({ agent, choice, onChange }: { agent: WorldAgent; 
       </div>
       <EffortControl
         cli={cli}
+        levels={effortLevels}
+        defaultEffort={own ? agent.reasoning_effort : null}
         value={choice.effort ?? ""}
         onChange={(v) => onChange({ ...choice, effort: v || undefined })}
         compact

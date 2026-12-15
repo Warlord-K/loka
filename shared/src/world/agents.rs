@@ -426,6 +426,14 @@ impl WorldStore {
             .await?)
     }
 
+    pub async fn effort_catalog_for(&self, agent_id: Uuid, capabilities: Option<&Value>) -> Result<crate::effort::EffortCatalog> {
+        let mut catalog = capabilities.map(crate::effort::EffortCatalog::from_capabilities).unwrap_or_default();
+        if let Some(config) = self.omp_config(agent_id).await? {
+            crate::omp_config::merge_efforts(&config, &mut catalog);
+        }
+        Ok(catalog)
+    }
+
     pub async fn update_agent(&self, id: Uuid, u: &AgentUpdate) -> Result<Option<WorldAgent>> {
         let sql = format!(
             "UPDATE agent_profiles SET
@@ -458,7 +466,7 @@ impl WorldStore {
             Some(serde_json::Value::Null) => Some(serde_json::Value::Null),
             Some(serde_json::Value::String(raw)) => {
                 let trimmed = raw.trim().to_ascii_lowercase();
-                if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none") {
+                if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none" | "auto") {
                     Some(serde_json::Value::Null)
                 } else if crate::backends::AGENT_REASONING_EFFORTS.contains(&trimmed.as_str()) {
                     Some(serde_json::Value::String(trimmed))
@@ -509,7 +517,7 @@ impl WorldStore {
         let mut updated = save().fetch_optional(&mut *tx).await?;
         if clamp_needed {
             if let Some(agent) = updated.as_mut() {
-                agent.reasoning_effort = clamp_agent_efforts_in(&mut tx, id, &agent.cli, &agent.model).await?;
+                agent.reasoning_effort = clamp_agent_efforts_in(&mut tx, id, &agent.cli, &agent.model, None).await?;
             }
         }
         tx.commit().await?;
@@ -802,7 +810,30 @@ pub(crate) async fn clamp_agent_efforts_in(
     agent_id: Uuid,
     cli: &str,
     model: &str,
+    catalog_override: Option<&crate::effort::EffortCatalog>,
 ) -> Result<Option<String>> {
+    let mut catalog = match catalog_override {
+        Some(existing) => existing.clone(),
+        None => {
+            let caps: Option<Value> = sqlx::query_scalar(
+                "SELECT r.capabilities FROM agent_profiles a
+                 JOIN world_runners r ON r.id = a.runner_id
+                 WHERE a.id = $1 AND r.status <> 'revoked'",
+            )
+            .bind(agent_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            caps.as_ref().map(crate::effort::EffortCatalog::from_capabilities).unwrap_or_default()
+        }
+    };
+    if let Some(config) = sqlx::query_scalar::<_, String>("SELECT config FROM agent_omp_configs WHERE agent_id = $1")
+        .bind(agent_id)
+        .fetch_optional(&mut **tx)
+        .await?
+    {
+        crate::omp_config::merge_efforts(&config, &mut catalog);
+    }
+
     let current_profile_effort: Option<String> = sqlx::query_scalar(
         "SELECT reasoning_effort FROM agent_profiles WHERE id = $1",
     )
@@ -810,7 +841,7 @@ pub(crate) async fn clamp_agent_efforts_in(
     .fetch_optional(&mut **tx)
     .await?
     .flatten();
-    let clamped_profile_effort = crate::backends::clamp_effort(cli, model, current_profile_effort.as_deref());
+    let clamped_profile_effort = crate::effort::clamp_effort_with_catalog(cli, model, current_profile_effort.as_deref(), &catalog);
     if clamped_profile_effort != current_profile_effort {
         sqlx::query("UPDATE agent_profiles SET reasoning_effort = $2, updated_at = NOW() WHERE id = $1")
             .bind(agent_id)
@@ -831,7 +862,7 @@ pub(crate) async fn clamp_agent_efforts_in(
             .pointer("/options/effort")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
-        let clamped = crate::backends::clamp_effort(cli, model, current.as_deref());
+        let clamped = crate::effort::clamp_effort_with_catalog(cli, model, current.as_deref(), &catalog);
         if clamped != current {
             if let Some(options) = payload.get_mut("options").and_then(serde_json::Value::as_object_mut) {
                 match clamped {
@@ -860,7 +891,7 @@ pub(crate) async fn clamp_agent_efforts_in(
     .await?;
     for (session_id, backend, session_model, mut asked_by) in session_rows {
         let current = asked_by.get("effort").and_then(serde_json::Value::as_str).map(str::to_string);
-        let clamped = crate::backends::clamp_effort(&backend, &session_model, current.as_deref());
+        let clamped = crate::effort::clamp_effort_with_catalog(&backend, &session_model, current.as_deref(), &catalog);
         if clamped != current {
             if let Some(obj) = asked_by.as_object_mut() {
                 match clamped {
@@ -901,7 +932,7 @@ pub(crate) async fn clamp_agent_efforts_in(
             .and_then(serde_json::Value::as_str)
             .unwrap_or(model);
         let current = config.get("reasoning_effort").and_then(serde_json::Value::as_str).map(str::to_string);
-        let clamped = crate::backends::clamp_effort(task_cli, task_model, current.as_deref());
+        let clamped = crate::effort::clamp_effort_with_catalog(task_cli, task_model, current.as_deref(), &catalog);
         if clamped != current {
             if let Some(obj) = config.as_object_mut() {
                 match clamped {

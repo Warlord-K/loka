@@ -156,7 +156,7 @@ const QUESTION_LED_REFUSAL: &str = "a quest question started this side conversat
 
 const RULE_TIMING: &str = "Command and host permissions update live on running quests. Allow rules update automatically on follow-ups and resumes without needing a brand-new quest.";
 
-const SETUP_TOOLS: &[&str] = &["pr_action", "set_rule", "grant_environment_key", "install_mcp_server", "install_skill", "install_catalog_item", "equip", "set_omp_models", "set_powers", "update_agent", "add_feed", "update_feed", "approve_plan", "create_challenge", "create_course", "create_adventure", "offer_rule", "offer_outcome", "grant_connection_to_agent", "calendar_create_event", "gmail_create_draft"];
+const SETUP_TOOLS: &[&str] = &["pr_action", "set_rule", "grant_environment_key", "install_mcp_server", "install_skill", "install_catalog_item", "equip", "set_omp_models", "set_powers", "update_agent", "add_feed", "update_feed", "approve_plan", "create_challenge", "create_course", "create_adventure", "offer_rule", "offer_outcome", "publish_kit", "revoke_kit", "install_kit", "grant_connection_to_agent", "calendar_create_event", "gmail_create_draft"];
 
 fn connection_gate_check(
     scheduled_check: bool,
@@ -198,6 +198,7 @@ fn scheduled_check_tool_allowed(name: &str) -> bool {
                 | "list_schedules"
                 | "list_waits"
                 | "kit"
+                | "list_kits"
                 | "environment_keys"
                 | "features"
         )

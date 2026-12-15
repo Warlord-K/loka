@@ -315,7 +315,7 @@ export function Board({
             hideCreateButton
           />
         ) : (
-          <div className="@container/agents min-h-0 flex-1 overflow-y-auto">
+          <div className="@container/agents min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col space-y-5 px-4 py-5 @lg/agents:px-6">
               {canCreate && viewer && startingOut && <StarterTeamCard agentCount={allAgents.length} />}
               {places.length > 0 && (

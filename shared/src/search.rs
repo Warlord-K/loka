@@ -194,6 +194,18 @@ pub struct PersonHit {
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SharedKitHit {
+    pub id: Uuid,
+    pub token: String,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub version: i32,
+    pub install_count: i32,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct ConnectionHit {
     pub id: Uuid,
     pub provider: String,
@@ -220,6 +232,7 @@ pub struct SearchResults {
     pub kit: Vec<KitHit>,
     pub devices: Vec<DeviceHit>,
     pub people: Vec<PersonHit>,
+    pub shared_kits: Vec<SharedKitHit>,
     pub connections: Vec<ConnectionHit>,
 }
 
@@ -723,6 +736,24 @@ impl WorldStore {
             .fetch_all(pool),
         );
 
+        let shared_kits = when(
+            read,
+            sqlx::query_as::<_, SharedKitHit>(
+                "SELECT id, token, kind, title, summary, version, install_count, revoked_at
+                 FROM world_kits
+                 WHERE org_id = $4 AND ($5 OR owner_user_id = $1)
+                   AND (title ILIKE $2 OR summary ILIKE $2 OR token ILIKE $2)
+                 ORDER BY (revoked_at IS NULL) DESC, updated_at DESC
+                 LIMIT $3",
+            )
+            .bind(user)
+            .bind(&pattern)
+            .bind(limit)
+            .bind(org)
+            .bind(admin)
+            .fetch_all(pool),
+        );
+
         let connections = when(
             write,
             sqlx::query_as::<_, ConnectionHit>(
@@ -760,7 +791,7 @@ impl WorldStore {
             .fetch_all(pool),
         );
 
-        let ((agents, messages, reports, mut quests, todos, lists, channels), (schedules, feeds, teams, regions, places, rules, kit, devices, people, connections)) = futures_util::try_join!(
+        let ((agents, messages, reports, mut quests, todos, lists, channels), (schedules, feeds, teams, regions, places, rules, kit, devices, people, shared_kits, connections)) = futures_util::try_join!(
             async {
                 futures_util::try_join!(
                     async { agents.await.map_err(anyhow::Error::from) },
@@ -783,6 +814,7 @@ impl WorldStore {
                     kit,
                     devices,
                     people,
+                    shared_kits,
                     connections,
                 )
             },
@@ -793,7 +825,7 @@ impl WorldStore {
         for quest in &mut quests {
             quest.decisions = decisions.remove(&quest.id);
         }
-        Ok(SearchResults { agents, messages, reports, quests, todos, lists, channels, schedules, feeds, teams, regions, places, rules, kit, devices, people, connections })
+        Ok(SearchResults { agents, messages, reports, quests, todos, lists, channels, schedules, feeds, teams, regions, places, rules, kit, devices, people, shared_kits, connections })
     }
 }
 

@@ -459,10 +459,18 @@ impl Server {
                 }
                 let cli = arg("cli").unwrap_or("claude");
                 let model = arg("model").unwrap_or(loka_shared::backends::default_model(cli));
-                let parsed_effort = loka_shared::backends::parse_agent_reasoning_effort(
+                let mut catalog = loka_shared::effort::EffortCatalog::default();
+                if let Some(owner) = self.caller.owner_user_id {
+                    let runners = RunnerStore::new(self.store.pool().clone());
+                    for runner in runners.list(owner).await.unwrap_or_default() {
+                        catalog.merge_capabilities(&runner.capabilities);
+                    }
+                }
+                let parsed_effort = loka_shared::effort::parse_agent_reasoning_effort_with_catalog(
                     args.get("reasoning_effort"),
                     cli,
                     model,
+                    &catalog,
                 )
                 .map_err(|e| anyhow!(e))?;
                 let mut agent = self
@@ -750,10 +758,16 @@ impl Server {
                     _ => None,
                 };
                 let target_cli = cli.unwrap_or(a.cli.as_str());
-                let parsed_effort = loka_shared::backends::parse_agent_reasoning_effort(
+                let caps = match &switch_on {
+                    Some((_, runner)) => Some(runner.capabilities.clone()),
+                    None => runners.agent_capabilities(&a).await?,
+                };
+                let effort_catalog = self.store.effort_catalog_for(a.id, caps.as_ref()).await?;
+                let parsed_effort = loka_shared::effort::parse_agent_reasoning_effort_with_catalog(
                     args.get("reasoning_effort"),
                     target_cli,
                     next_model,
+                    &effort_catalog,
                 )
                 .map_err(|e| anyhow!(e))?;
                 let effort_value = parsed_effort.as_ref().map(|level| level.clone().map(Value::String).unwrap_or(Value::Null));
@@ -826,7 +840,7 @@ impl Server {
                     let applied_effort = if runners.has_pending_move(a.id).await? {
                         match parsed_effort {
                             Some(level) => level,
-                            None => loka_shared::backends::clamp_effort(cli, &model, a.reasoning_effort.as_deref()),
+                            None => loka_shared::effort::clamp_effort_with_catalog(cli, &model, a.reasoning_effort.as_deref(), &effort_catalog),
                         }
                     } else {
                         self.store.get_agent(a.id).await?.and_then(|after| after.reasoning_effort)

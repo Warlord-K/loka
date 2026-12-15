@@ -8,6 +8,7 @@ import { CHANGELOG, OPEN_CHANGELOG, changelogDate, changelogSeen, markChangelogS
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import { SOLO } from "@/lib/edition";
 import { openWelcome } from "@/lib/welcome";
+import { AppleMark } from "../brand-marks";
 import Glide from "./glide";
 import { Keycap } from "./keycap";
 import { FOCUS, MENU, PILL_WARN } from "./styles";
@@ -42,7 +43,7 @@ function useUnseen(): [number, () => void] {
   return [count, sync];
 }
 
-function MenuItem({ icon: Glyph, label, trail, onClick }: { icon: Icon; label: string; trail?: React.ReactNode; onClick: () => void }) {
+function MenuItem({ icon: Glyph, label, trail, onClick }: { icon: Icon | typeof AppleMark; label: string; trail?: React.ReactNode; onClick: () => void }) {
   return (
     <button type="button" data-glide-item onClick={onClick} className={ITEM}>
       <Glyph size={16} weight="bold" className="shrink-0 text-w-muted" />

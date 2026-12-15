@@ -395,7 +395,7 @@ export function Toasts({
         className={cn(
           "pointer-events-none fixed inset-x-0 z-98 flex justify-center px-3 sm:px-4",
           frontSleek && !avoidBottom
-            ? "bottom-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] sm:bottom-5"
+            ? "bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-5"
             : "top-[max(0.625rem,env(safe-area-inset-top))]",
         )}
       >

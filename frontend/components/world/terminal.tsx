@@ -1271,7 +1271,7 @@ export function TerminalPanel({
               />
             )
           )}
-          <QuoteButton spot={front && quote && quoting ? quote.spot : null} onQuote={quoteSelection} />
+          <QuoteButton spot={front && quote && quoting ? quote.spot : null} onQuote={quoteSelection} copyText={() => (quote ? shells.current.get(quote.pane)?.term.getSelection() ?? "" : "")} />
         </div>
       </div>
       {asks && <TerminalCloseDialog ask={asking} onPick={pickClose} onCancel={() => setAsking(null)} />}

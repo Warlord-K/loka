@@ -133,7 +133,7 @@ export const MessageToolbar = memo(function MessageToolbar({ actions, className 
       {onRewind && <RewindButton onClick={onRewind} />}
       {onDelete && <DeleteButton onClick={onDelete} />}
       <MoreButton onOpen={menu.openFrom} />
-      <MessageMenu at={menu.at} onClose={menu.close} actions={actions} />
+      <MessageMenu at={menu.at} onClose={menu.close} actions={actions} image={menu.image} />
     </div>
   );
 });

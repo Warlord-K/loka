@@ -1,5 +1,6 @@
 import { SOLO } from "./edition";
 import { openReport, reportsApi, type ReportBrief } from "./reports";
+import { worldApi } from "./world";
 
 export const WELCOME_TAG = "welcome";
 export const WELCOME_TITLE = "Welcome to Loka";
@@ -41,6 +42,11 @@ export async function openWelcome(known?: ReportBrief | null): Promise<void> {
   markWelcomeRead();
   if (page) {
     openReport(page.id, null, true);
+    return;
+  }
+  const made = await worldApi.ensureWelcome().catch(() => null);
+  if (made?.id) {
+    openReport(made.id, null, true);
     return;
   }
   if (SOLO) return;

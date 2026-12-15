@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_yaml::{Mapping, Value};
 use uuid::Uuid;
 
+use crate::effort::{Effort, EffortCatalog};
 use crate::environment::reference_names;
 use crate::world::{looks_secret, mask_text, mask_url, WorldStore};
 
@@ -473,6 +474,34 @@ pub fn models(text: &str) -> Vec<OmpModel> {
         })
         .collect()
 }
+pub fn merge_efforts(text: &str, catalog: &mut EffortCatalog) {
+    let Ok(root) = parse(text) else {
+        return;
+    };
+    let mut value = Value::Mapping(root);
+    normalize_vertex_gemini_models(&mut value);
+    let Some(Value::Mapping(providers)) = value.get("providers") else {
+        return;
+    };
+    for (name, provider) in providers {
+        let (Some(name), Some(models)) = (name.as_str(), provider.get("models").and_then(Value::as_sequence)) else {
+            continue;
+        };
+        for model in models {
+            let Some(id) = model.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let listed = model.get("thinking").and_then(|thinking| thinking.get("efforts")).and_then(Value::as_sequence);
+            let efforts = match (listed, model.get("reasoning").and_then(Value::as_bool)) {
+                (Some(levels), _) => Effort::parse_all(levels.iter().filter_map(Value::as_str)),
+                (None, Some(false)) => Vec::new(),
+                (None, _) => continue,
+            };
+            catalog.insert("omp", &format!("{name}/{id}"), &efforts);
+            catalog.insert_missing("omp", id, &efforts);
+        }
+    }
+}
 
 impl WorldStore {
     pub async fn omp_config(&self, agent_id: Uuid) -> Result<Option<String>> {
@@ -762,5 +791,22 @@ mod tests {
         assert!(custom_models[2].get("reasoning").is_none());
         assert_eq!(custom_models[2]["thinking"]["mode"], Value::from("google-budget"));
         assert!(custom_models[2]["thinking"].get("efforts").is_none());
+    }
+    #[test]
+    fn merges_agent_model_efforts_without_replacing_existing_aliases() {
+        let yml = "providers:\n  google-vertex:\n    models:\n      - id: gemini-4-neon\n      - id: plain\n        reasoning: false\n  custom:\n    models:\n      - id: silent\n        reasoning: true\n      - id: deep\n        reasoning: true\n        thinking:\n          efforts: [low, high, max]\n";
+        let mut catalog = EffortCatalog::default();
+        catalog.insert("omp", "gemini-4-neon", &[Effort::Low]);
+        merge_efforts(yml, &mut catalog);
+        assert_eq!(catalog.get("omp", "google-vertex/gemini-4-neon"), Some(vec![Effort::Low, Effort::Medium, Effort::High]));
+        assert_eq!(catalog.get("omp", "gemini-4-neon"), Some(vec![Effort::Low]));
+        assert_eq!(catalog.get("omp", "google-vertex/plain"), Some(Vec::new()));
+        assert_eq!(catalog.get("omp", "plain"), Some(Vec::new()));
+        assert_eq!(catalog.get("omp", "custom/silent"), None);
+        assert_eq!(catalog.get("omp", "custom/deep"), Some(vec![Effort::Low, Effort::High, Effort::Max]));
+        assert_eq!(catalog.get("omp", "deep"), Some(vec![Effort::Low, Effort::High, Effort::Max]));
+        let previous = catalog.clone();
+        merge_efforts("not: [valid", &mut catalog);
+        assert_eq!(catalog, previous);
     }
 }

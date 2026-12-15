@@ -254,6 +254,7 @@ export class LokaEngine {
   private lctx = context(this.light);
   private w = 1;
   private h = 1;
+  private cssW = 1;
   private P = 3;
   private hudScale = 1;
   private offX = 0;
@@ -753,12 +754,13 @@ export class LokaEngine {
       this.releaseBackings();
       return;
     }
-    const box = this.canvas.getBoundingClientRect();
+    const box = this.layoutBox();
     const newArt = newArtOn();
     const dpr = newArt ? Math.min(Math.max(window.devicePixelRatio || 1, 1), MAX_DPR) : Math.min(window.devicePixelRatio || 1, 2);
     this.hudScale = (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
     this.w = Math.max(1, Math.round(box.width * dpr));
     this.h = Math.max(1, Math.round(box.height * dpr));
+    this.cssW = Math.max(1, box.width);
     if (this.canvas.width !== this.w) this.canvas.width = this.w;
     if (this.canvas.height !== this.h) this.canvas.height = this.h;
     const css = Math.max(2, Math.floor(Math.min(box.width / (T * 20), box.height / (T * 12))));
@@ -768,6 +770,15 @@ export class LokaEngine {
     if (this.light.width !== lightW) this.light.width = lightW;
     if (this.light.height !== lightH) this.light.height = lightH;
     this.ctx.imageSmoothingEnabled = false;
+  }
+
+  private layoutBox(): { width: number; height: number } {
+    const style = getComputedStyle(this.canvas);
+    const width = parseFloat(style.width);
+    const height = parseFloat(style.height);
+    if (width > 0 && height > 0) return { width, height };
+    const box = this.canvas.getBoundingClientRect();
+    return { width: box.width, height: box.height };
   }
 
   private bind(): void {
@@ -1595,7 +1606,7 @@ export class LokaEngine {
     const halfH = this.h / this.P / 2;
     const mw = g.w * T;
     const mh = g.h * T;
-    const dpr = this.w / Math.max(1, this.canvas.getBoundingClientRect().width);
+    const dpr = this.w / this.cssW;
     const padTop = this.room ? 0 : (12 * dpr) / this.P;
     const padBottom = this.room ? 0 : (44 * this.hudScale * dpr) / this.P;
     const padSide = this.room ? 0 : (12 * dpr) / this.P;

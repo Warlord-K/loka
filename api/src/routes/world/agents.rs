@@ -52,6 +52,31 @@ pub async fn get_agent(
 }
 
 #[derive(Deserialize)]
+pub struct AgentEffortsQuery {
+    cli: Option<String>,
+    model: Option<String>,
+}
+
+pub async fn agent_efforts(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<AgentEffortsQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    let agent = load(&state, id).await?;
+    let capabilities = state.runners.agent_capabilities(&agent).await.map_err(internal)?;
+    let catalog = state.world.effort_catalog_for(agent.id, capabilities.as_ref()).await.map_err(internal)?;
+    let cli = query.cli.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&agent.cli);
+    let model = query.model.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&agent.model);
+    let levels = loka_shared::effort::available_efforts(cli, model, &catalog);
+    Ok(Json(json!({
+        "cli": cli,
+        "model": model,
+        "reasoning_effort": agent.reasoning_effort,
+        "levels": levels,
+    })))
+}
+
+#[derive(Deserialize)]
 pub struct CreateAgent {
     name: String,
     persona: Option<String>,
@@ -122,10 +147,15 @@ pub(super) async fn insert_agent(state: AppState, user: UserId, body: CreateAgen
             "omp" => "fal/kimi-k3",
             _ => "sonnet",
         });
-    let reasoning_effort = match loka_shared::backends::parse_agent_reasoning_effort(
+    let mut catalog = loka_shared::effort::EffortCatalog::default();
+    for runner in state.runners.list(user.0).await.unwrap_or_default() {
+        catalog.merge_capabilities(&runner.capabilities);
+    }
+    let reasoning_effort = match loka_shared::effort::parse_agent_reasoning_effort_with_catalog(
         body.reasoning_effort.as_ref(),
         cli,
         model,
+        &catalog,
     ) {
         Ok(parsed) => parsed,
         Err(_) => return Err(StatusCode::BAD_REQUEST),
@@ -302,10 +332,17 @@ pub(crate) async fn apply_agent_update(
     let before = load(&state, id).await.map_err(|status| reject(status, "internal", None))?;
     let target_cli = body.cli.as_deref().unwrap_or(&before.cli);
     let target_model = body.model.as_deref().unwrap_or(&before.model);
-    if let Some(parsed) = loka_shared::backends::parse_agent_reasoning_effort(
+    let capabilities = state.runners.agent_capabilities(&before).await.map_err(|e| reject(internal(e), "internal", None))?;
+    let effort_catalog = state
+        .world
+        .effort_catalog_for(id, capabilities.as_ref())
+        .await
+        .map_err(|e| reject(internal(e), "internal", None))?;
+    if let Some(parsed) = loka_shared::effort::parse_agent_reasoning_effort_with_catalog(
         body.reasoning_effort.as_ref(),
         target_cli,
         target_model,
+        &effort_catalog,
     )
     .map_err(|error| reject(StatusCode::BAD_REQUEST, "invalid_reasoning_effort", Some(&error)))?
     {

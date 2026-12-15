@@ -20,7 +20,7 @@ impl Server {
             "start_task" | "list_tasks" | "request_review" | "create_task" | "pr_action" | "update_task" | "approve_plan" | "set_time_limit" | "cancel_task" | "delete_task" => self.call_tasks(name, args).await,
             "subscriptions" | "test_watch" | "subscribe" | "unsubscribe" | "list_channels" | "read_channel" | "read_thread" | "create_channel" | "add_to_channel" | "post_to_channel" | "find_messages" | "require_user_input" | "resolve_user_input" => self.call_channels(name, args).await,
             "list_schedules" | "list_waits" | "update_schedule" | "delete_schedule" | "test_schedule" | "create_schedule" => self.call_schedules(name, args).await,
-            "environment_keys" | "install_skill" | "kit" | "search_catalog" | "install_catalog_item" | "equip" | "grant_environment_key" | "set_omp_models" | "install_mcp_server" => self.call_kit(name, args).await,
+            "environment_keys" | "install_skill" | "kit" | "search_catalog" | "install_catalog_item" | "list_kits" | "publish_kit" | "revoke_kit" | "install_kit" | "equip" | "grant_environment_key" | "set_omp_models" | "install_mcp_server" => self.call_kit(name, args).await,
             "offer_memory" | "offer_rule" | "offer_outcome" | "rules" | "read_rules" | "set_rule" => self.call_rules(name, args).await,
             "my_quest" => self.my_quest(args).await,
             "attach_repo" => self.attach_repo(args).await,

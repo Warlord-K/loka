@@ -109,7 +109,17 @@ impl CliRuntimeAdapter for ClaudeAdapter {
                 v.get("type").and_then(Value::as_str) == Some("control_response")
             })
             .await?;
-            Ok(crate::model_catalog::parse_claude(&response))
+            anyhow::ensure!(
+                response.pointer("/response/response/models").is_some_and(Value::is_array),
+                "Claude returned no model list"
+            );
+            let mut models = crate::model_catalog::parse_claude(&response);
+            for model in &mut models {
+                if let Some(levels) = &mut model.efforts {
+                    levels.retain(|effort| launch.caps.effort(effort.as_str()) == Some(effort.as_str()));
+                }
+            }
+            Ok(models)
         })
     }
 

@@ -168,7 +168,8 @@ function withAvatars<T extends { id: string; avatar?: string | null }>(people: T
 export { lookFor };
 export type { AwaySummary };
 
-export type BackendModels = { models: string[]; default_model: string; labels?: Record<string, string>; default?: boolean };
+export type BackendModels = { models: string[]; default_model: string; labels?: Record<string, string>; efforts?: Record<string, string[]>; default?: boolean };
+export type AgentEfforts = { cli: string; model: string; reasoning_effort: string | null; levels: string[] };
 
 export const RUN_PAGE = 60;
 
@@ -339,6 +340,7 @@ export interface CreateWorldAgent {
   visibility: "public" | "private";
   tags?: string[];
   expertise?: string;
+  reasoning_effort?: string | null;
 }
 
 
@@ -1258,6 +1260,7 @@ export interface SearchResults {
   kit?: { id: string; kind: "skill" | "mcp"; name: string; description: string; agent_id: string }[];
   devices?: { id: string; name: string; platform: string; status: string }[];
   people?: { id: string; name: string | null; email: string; role: string }[];
+  shared_kits?: { id: string; token: string; kind: "agent" | "team"; title: string; summary: string; version: number; install_count: number; revoked_at: string | null }[];
   connections?: { id: string; provider: string; name: string; account: string | null; state: string }[];
 }
 
@@ -1606,6 +1609,8 @@ export const worldApi = {
   },
   startOnboarding: () =>
     fetch("/api/world/onboarding", { method: "POST" }).then((r) => json<OnboardingState>(r)),
+  ensureWelcome: () =>
+    fetch("/api/world/welcome", { method: "POST" }).then((r) => json<{ id: string | null }>(r)),
   answerRuleOffer: async (
     agentId: string,
     messageId: string,
@@ -1656,6 +1661,15 @@ export const worldApi = {
       }
       return r.json() as Promise<WorldAgent>;
     }),
+  agentEfforts: (id: string, opts?: { cli?: string; model?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.cli) qs.set("cli", opts.cli);
+    if (opts?.model) qs.set("model", opts.model);
+    const tail = qs.toString();
+    return fetch(`/api/world/agents/${id}/efforts${tail ? `?${tail}` : ""}`, { cache: "no-store" }).then((r) =>
+      json<AgentEfforts>(r),
+    );
+  },
   remove: (id: string) =>
     fetch(`/api/world/agents/${id}`, { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(String(r.status));

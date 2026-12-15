@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { ArrowCounterClockwise, BookOpenText, ChatsCircle, Check, Copy, DotsThree, LinkSimple, PencilSimple, Quotes, Trash } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowsOut, BookOpenText, ChatsCircle, Check, Copy, DotsThree, DownloadSimple, ImageSquare, LinkSimple, PencilSimple, Quotes, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { useCopy } from "@/lib/copy";
+import { absoluteUrl, copyImage, saveImage } from "@/lib/image-copy";
 import { MENU } from "./controls";
 import { Keycap, isMac } from "./keycap";
 import Glide from "./glide";
@@ -12,6 +13,8 @@ import { messageUrl } from "./message-links";
 import type { MessageActions } from "./message-row";
 
 type Point = { x: number; y: number };
+
+export type MenuImage = { url: string; name: string; open?: () => void };
 
 type Item = {
   key: string;
@@ -67,6 +70,23 @@ function groups(actions: MessageActions, copyText: (t: string) => Promise<boolea
   return [talk, share, change].filter((g) => g.length > 0);
 }
 
+function imageGroup(image: MenuImage, copyText: (t: string) => Promise<boolean>): Item[] {
+  const items: Item[] = [];
+  if (image.open) items.push({ key: "image-open", label: "Open full size", icon: <ArrowsOut size={16} weight="bold" />, run: image.open });
+  items.push({ key: "image-copy", label: "Copy image", icon: <ImageSquare size={16} weight="bold" />, run: () => copyImage(image.url), done: "Copied" });
+  items.push({ key: "image-save", label: "Save image", icon: <DownloadSimple size={16} weight="bold" />, run: () => saveImage(image.url, image.name) });
+  items.push({ key: "image-link", label: "Copy image link", icon: <LinkSimple size={16} weight="bold" />, run: () => copyText(absoluteUrl(image.url)), done: "Link copied" });
+  return items;
+}
+
+function imageAt(target: HTMLElement): MenuImage | null {
+  const host = target.closest<HTMLElement>("[data-menu-image]");
+  const url = host?.dataset.menuImage;
+  if (!host || !url) return null;
+  const opener = host.matches("[data-menu-image-open]") ? host : host.querySelector<HTMLElement>("[data-menu-image-open]");
+  return { url, name: host.dataset.menuImageName || "picture", open: opener ? () => opener.click() : undefined };
+}
+
 export function hasMenuActions(actions?: MessageActions): boolean {
   if (!actions) return false;
   return !!(actions.copy?.trim() || actions.link || actions.onQuote || actions.onReply || actions.onEdit || actions.onRewind || actions.onDelete || actions.onSaveReport);
@@ -74,6 +94,7 @@ export function hasMenuActions(actions?: MessageActions): boolean {
 
 export function useMessageMenu() {
   const [at, setAt] = useState<Point | null>(null);
+  const [image, setImage] = useState<MenuImage | null>(null);
   const onContextMenu = (e: MouseEvent, row: HTMLElement) => {
     if (e.shiftKey || e.defaultPrevented) return;
     const target = e.target as HTMLElement;
@@ -81,26 +102,52 @@ export function useMessageMenu() {
     const picked = window.getSelection();
     if (picked && !picked.isCollapsed && row.contains(picked.anchorNode)) return;
     e.preventDefault();
+    setImage(imageAt(target));
     setAt({ x: e.clientX, y: e.clientY });
   };
   const openFrom = (el: HTMLElement) => {
     const box = el.getBoundingClientRect();
+    setImage(null);
     setAt({ x: box.left, y: box.bottom + 4 });
   };
-  return { at, onContextMenu, openFrom, close: () => setAt(null) };
+  return { at, image, onContextMenu, openFrom, close: () => setAt(null) };
 }
 
-export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClose: () => void; actions: MessageActions }) {
-  const [copied, copyText] = useCopy(900);
+export function useImageMenu() {
+  const [at, setAt] = useState<Point | null>(null);
+  const [image, setImage] = useState<MenuImage | null>(null);
+  const onContextMenu = (e: ReactMouseEvent, next: MenuImage) => {
+    e.stopPropagation();
+    if (e.shiftKey || e.defaultPrevented) return;
+    e.preventDefault();
+    setImage(next);
+    setAt({ x: e.clientX, y: e.clientY });
+  };
+  return { at, image, onContextMenu, close: () => setAt(null) };
+}
+
+export function ImageMenu({ at, image, onClose, className }: { at: Point | null; image: MenuImage | null; onClose: () => void; className?: string }) {
+  const [, copyText] = useCopy(900);
+  const kept = useRef<MenuImage | null>(image);
+  if (at && image) kept.current = image;
+  const shown = kept.current;
+  return <ActionMenu at={at && image ? at : null} onClose={onClose} sections={shown ? [imageGroup(shown, copyText)] : []} label="Picture actions" className={className} />;
+}
+
+export function MessageMenu({ at, onClose, actions, image }: { at: Point | null; onClose: () => void; actions: MessageActions; image?: MenuImage | null }) {
+  const [, copyText] = useCopy(900);
+  const kept = useRef<{ actions: MessageActions; image: MenuImage | null }>({ actions, image: image ?? null });
+  if (at) kept.current = { actions, image: image ?? null };
+  const sections = [...(kept.current.image ? [imageGroup(kept.current.image, copyText)] : []), ...groups(kept.current.actions, copyText)];
+  return <ActionMenu at={at} onClose={onClose} sections={sections} label="Message actions" />;
+}
+
+function ActionMenu({ at, onClose, sections, label, className }: { at: Point | null; onClose: () => void; sections: Item[][]; label: string; className?: string }) {
   const [done, setDone] = useState<string | null>(null);
   const [hi, setHi] = useState<string | null>(null);
   const closing = useRef<number | undefined>(undefined);
   const point = useRef<Point>({ x: 0, y: 0 });
-  const kept = useRef<MessageActions>(actions);
-  if (at) {
-    point.current = at;
-    kept.current = actions;
-  }
+  if (at) point.current = at;
   const anchor = useMemo(
     () => ({
       current: {
@@ -109,7 +156,6 @@ export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClos
     }),
     [],
   );
-  const sections = groups(at !== null ? actions : kept.current, copyText);
   const open = at !== null;
 
   useEffect(() => {
@@ -144,7 +190,7 @@ export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClos
           sideOffset={2}
           collisionPadding={8}
           role="menu"
-          aria-label="Message actions"
+          aria-label={label}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             (e.currentTarget as HTMLElement).focus({ preventScroll: true });
@@ -171,13 +217,13 @@ export function MessageMenu({ at, onClose, actions }: { at: Point | null; onClos
             const focused = document.activeElement as HTMLElement | null;
             if (focused?.closest("[role=menuitem]")) focused.blur();
           }}
-          className={cn(MENU, "relative w-[min(15rem,calc(100vw-1rem))] p-1 outline-hidden")}
+          className={cn(MENU, "relative w-[min(15rem,calc(100vw-1rem))] p-1 outline-hidden", className)}
         >
           <Glide target="[data-highlighted]" className={cn("rounded-lg", sections.flat().find((i) => i.key === hi)?.danger ? "bg-w-rose" : "bg-w-sand")} />
           {sections.map((items, i) => (
             <div key={items[0].key} role="group" className={cn(i > 0 && "mt-1 border-t border-w-line pt-1")}>
               {items.map((item) => {
-                const ok = done === item.key && copied;
+                const ok = done === item.key;
                 return (
                   <button
                     key={item.key}

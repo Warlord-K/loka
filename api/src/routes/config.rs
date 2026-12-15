@@ -114,6 +114,17 @@ fn merge_discovered_models(backends: &mut serde_json::Map<String, Value>, capabi
             entry["labels"] = Value::Object(labels);
         }
     }
+    let mut merged_efforts = loka_shared::effort::EffortCatalog::default();
+    for caps in capabilities {
+        merged_efforts.merge_capabilities(caps);
+    }
+    if let Some(by_cli) = merged_efforts.to_value().as_object() {
+        for (cli, models) in by_cli {
+            if let Some(entry) = backends.get_mut(cli).and_then(Value::as_object_mut) {
+                entry.insert("efforts".to_string(), models.clone());
+            }
+        }
+    }
 }
 
 async fn build_config_response(
@@ -207,5 +218,31 @@ mod tests {
         assert_eq!(backends["claude"]["default_model"], "sonnet");
         assert_eq!(backends["claude"]["labels"]["opus"], "Opus 5.5");
         assert_eq!(backends["omp"]["default_model"], "fal/kimi-k3");
+    }
+
+    #[test]
+    fn merges_discovered_efforts_per_backend() {
+        let mut backends = json!({
+            "claude": {"models": ["opus", "haiku"], "default_model": "opus"},
+            "codex": {"models": ["gpt-5.4"], "default_model": "gpt-5.4"}
+        })
+        .as_object()
+        .cloned()
+        .unwrap();
+        let first = json!({
+            "efforts": {
+                "claude": { "opus": ["low", "medium", "high"], "haiku": [] }
+            }
+        });
+        let second = json!({
+            "efforts": {
+                "claude": { "opus": ["low"] },
+                "codex": { "gpt-5.4": ["low", "high", "xhigh"] }
+            }
+        });
+        merge_discovered_models(&mut backends, &[&first, &second]);
+        assert_eq!(backends["claude"]["efforts"]["opus"], json!(["low", "medium", "high"]));
+        assert_eq!(backends["claude"]["efforts"]["haiku"], json!([]));
+        assert_eq!(backends["codex"]["efforts"]["gpt-5.4"], json!(["low", "high", "xhigh"]));
     }
 }

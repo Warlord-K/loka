@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { UsersThree } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { Shimmer } from "./shimmer";
+import { effortOptionsFor, effortsForModel } from "@/lib/effort";
 import { CLI_OPTIONS, OPENCODE_OFF_NOTE, worldApi, type BackendModels, type WorldAgent } from "@/lib/world";
 import { WSelect } from "./controls";
 import { CliPicker, ModelPicker } from "./runtime-controls";
@@ -22,6 +23,7 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
   const [persona, setPersona] = useState("");
   const [cli, setCli] = useState("claude");
   const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState("");
   const [species, setSpecies] = useState("");
   const [accessories, setAccessories] = useState<Accessory[]>([]);
   const [gear, setGear] = useState("");
@@ -64,6 +66,9 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
     const backend = backends[cli];
     return Array.from(new Set([...(backend?.models ?? []), ...(backend?.default_model ? [backend.default_model] : [])]));
   }, [backends, cli]);
+  const effortLevels = useMemo(() => effortsForModel(cli, model, backends), [cli, model, backends]);
+  const effortOptions = useMemo(() => effortOptionsFor(effortLevels), [effortLevels]);
+  const effectiveEffort = reasoningEffort && effortLevels.includes(reasoningEffort) ? reasoningEffort : "";
 
   const changeCli = (next: string) => {
     cliRef.current = next;
@@ -72,6 +77,7 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
     modelTouched.current = false;
     setCli(next);
     setModel(defaultModel);
+    setReasoningEffort("");
     setError(null);
   };
 
@@ -87,6 +93,7 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
         persona: persona.trim(),
         cli,
         model: model.trim(),
+        reasoning_effort: effectiveEffort || undefined,
         role: "worker",
         look: accessories.length ? { species: species.trim() || "human", accessories } : { species: species.trim() || "human" },
         gear: { quest: gear.trim() },
@@ -146,6 +153,21 @@ export function CreateAgentDialog({ onBeginNavigation, onCreated, onClose }: { o
             />
           </label>
         </div>
+        {effortOptions.length > 0 && (
+          <label className="block">
+            <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Reasoning effort</span>
+            <WSelect
+              ariaLabel="Reasoning effort"
+              className="w-full"
+              value={effectiveEffort}
+              onChange={setReasoningEffort}
+              options={[
+                { value: "", label: "Default", hint: "Let the CLI choose" },
+                ...effortOptions.map((option) => ({ value: option.value, label: option.label })),
+              ]}
+            />
+          </label>
+        )}
         {Object.keys(backends).length > 0 && !("opencode" in backends) && <p className="-mt-2 text-w-xs text-w-muted">{OPENCODE_OFF_NOTE}</p>}
         <LookFields slug={name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-")} species={species} onSpecies={setSpecies} accessories={accessories} onAccessories={setAccessories} />
         <label className="block">

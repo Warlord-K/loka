@@ -516,7 +516,7 @@ function TodoDetail({
             <X size={16} weight="bold" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           <div className="px-5 pb-6 pt-5 @xl:px-7">
             {todo.source?.suggested && <span className={cn(PILL_INFO, "mb-1")}>Suggested</span>}
             <textarea

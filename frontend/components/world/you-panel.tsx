@@ -31,6 +31,7 @@ import { DevicesPanel } from "./desktop-devices";
 import { GithubSection } from "./github-ui";
 import { ConnectionsSection } from "./connections-ui";
 import { ApiTokensSection } from "./api-tokens";
+import { SharedKitsSection } from "./kits-ui";
 import { InputTagsSettingsSection } from "./chat-input-anchors";
 import { StorageSection } from "./storage-ui";
 import { useDarkPalette, useThemeMode, type ThemeMode } from "./theme";
@@ -199,7 +200,7 @@ function AppearancePage({ newArt, onNewArt }: { newArt: boolean; onNewArt: (on: 
                   <label
                     key={palette.value}
                     className={cn(
-                      "flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg border-2 bg-w-field p-2.5 text-w-xs font-semibold text-w-text shadow-[0_2px_0_rgb(var(--w-line))] transition-[transform,border-color,box-shadow] duration-100 ease-w-out focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-w-action active:translate-y-0.5 active:shadow-none motion-reduce:transition-none",
+                      "flex min-w-0 cursor-pointer flex-col gap-2 rounded-lg border-2 bg-w-field p-2.5 text-w-xs font-semibold text-w-text shadow-[0_2px_0_rgb(var(--w-line))] transition-[transform,border-color,box-shadow] duration-100 ease-w-out has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-w-action active:translate-y-0.5 active:shadow-none motion-reduce:transition-none",
                       darkPalette === palette.value ? "border-w-action" : "border-w-line hover:border-w-line2",
                     )}
                   >
@@ -616,6 +617,7 @@ export function YouPanel({
         { id: "profile", label: "Profile", group: "Account", icon: UserCircle, keywords: "name handle email status" },
         canWrite && { id: "main-agent", label: "Main agent", group: "Account", icon: Star, keywords: "assistant juniper crown plan before big work ask clarify unclear just build" },
         { id: "rules", label: "Rules", group: "Agents", icon: Scroll, keywords: "instructions talking working" },
+        canWrite && { id: "kits", label: "Shared setups", group: "Agents", icon: Package, keywords: "share kit kits setup tools skills agent team template export install link" },
         canWrite && { id: "setup", label: "Setup status", group: "Connections", icon: ListChecks, keywords: "ready readiness checklist" },
         canWrite && { id: "devices", label: "Devices", group: "Connections", icon: Desktop, keywords: "runner mac computer execution" },
         canWrite && me && { id: "keys", label: "Keys", group: "Connections", icon: Key, keywords: "environment provider api secrets values" },
@@ -1066,6 +1068,12 @@ export function YouPanel({
           ownerId={me.id}
           focusProvider={focusSection?.id === "world-connections" ? focusSection.recordId : undefined}
         />
+      )}
+
+      {active === "kits" && canWrite && (
+        <SettingsGroup description="Shareable snapshots of your agents and teams.">
+          <SharedKitsSection />
+        </SettingsGroup>
       )}
 
       {active === "tokens" && (

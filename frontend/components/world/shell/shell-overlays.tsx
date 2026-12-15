@@ -45,6 +45,7 @@ import { ownsAgent } from "../scope";
 import { ShortcutSheet } from "../shortcuts";
 import { TodoPeek } from "../todos-ui";
 import { ListPeekHost } from "../items-ui";
+import { KitInstallHost } from "../kits-ui";
 import { SpeechPill } from "../voice-ui";
 import { WorldSplash } from "../world-splash";
 import { focusCompanionTabButton } from "./helpers";
@@ -71,6 +72,27 @@ export const ShellOverlays = memo(function ShellOverlays() {
   const { splitTabTo, setGroupCollapsed, newTabChoices } = useSurfaceRenderers();
   const { me, agents, allAgents, assistant, canRead, canWrite, isAdmin, notes, loadNotes, pushToast, voiceReplies, toggleVoiceReplies } = data;
   const exploring = engine.immersive || (engine.started && !nav.windowOpen && !nav.benchOver);
+  const toggleExplore = () => {
+    if (exploring) engine.stopExploring();
+    else {
+      nav.shellHome(false);
+      engine.begin();
+    }
+  };
+  const exploreKey = useRef({ toggle: toggleExplore, blocked: false });
+  exploreKey.current = { toggle: toggleExplore, blocked: nav.paletteOpen || Boolean(nav.benchOver) || engine.onboardingActive };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.code === "Backslash" || e.key === "\\") || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const t = e.target instanceof HTMLElement ? e.target : null;
+      if (exploreKey.current.blocked || (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || t.closest(".cm-editor, .xterm")))) return;
+      e.preventDefault();
+      e.stopPropagation();
+      exploreKey.current.toggle();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
   const activeTabKey = tabbed ? activeKey(companionStore.companion) : null;
   const activePaneIndex = activeTabKey ? paneOf(companionStore.companion, activeTabKey) : -1;
   const activePane = activePaneIndex >= 0 ? companionStore.companion.panes[activePaneIndex] : null;
@@ -172,7 +194,7 @@ export const ShellOverlays = memo(function ShellOverlays() {
             key={engine.offer.challengeId}
             {...BOTTOM_TOAST_MOTION}
             aria-hidden={nav.overlay || undefined}
-            className={cn("pointer-events-none fixed inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 flex justify-center px-3 sm:absolute sm:bottom-4", HUD_FADE, hudHide)}
+            className={cn("pointer-events-none fixed inset-x-0 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 flex justify-center px-3 sm:absolute sm:bottom-4", HUD_FADE, hudHide)}
           >
             <OfferCard
               title={engine.offer.title}
@@ -263,13 +285,7 @@ export const ShellOverlays = memo(function ShellOverlays() {
         voiceReplies={voiceReplies}
         onToggleVoice={toggleVoiceReplies}
         exploring={exploring}
-        onToggleExplore={() => {
-          if (exploring) engine.stopExploring();
-          else {
-            nav.shellHome(false);
-            engine.begin();
-          }
-        }}
+        onToggleExplore={toggleExplore}
         hasAwayDigest={Boolean(nav.awayDigest)}
         onOpenAway={() => nav.setAwayRequest((n) => n + 1)}
         tabActions={paletteTabActions}
@@ -376,6 +392,12 @@ export const ShellOverlays = memo(function ShellOverlays() {
           </motion.div>
         )}
       </AnimatePresence>
+      <KitInstallHost
+        onInstalled={() => {
+          void data.refreshSnapshot();
+          data.reloadTeams();
+        }}
+      />
       <AnimatePresence>{nav.shortcutsOpen && <ShortcutSheet key="shortcuts" onClose={nav.closeShortcuts} />}</AnimatePresence>
       <FindBar onNoScope={nav.openPalette} />
     </>
@@ -388,7 +410,7 @@ export const ShellGlobalOverlays = memo(function ShellGlobalOverlays() {
   const companionStore = useWorldCompanionSlice();
   const engine = useWorldEngineSlice();
   const { desktopApp } = useWorldChromeSlice();
-  const splashUp = engine.engineGen === 0 || !companionStore.restoreSettled || !data.loaded;
+  const splashUp = (engine.townMounted && engine.engineGen === 0) || !companionStore.restoreSettled || !data.loaded;
   const splashShown = useRef(splashUp);
   const { splashGone, setSplashGone } = engine;
   useEffect(() => {

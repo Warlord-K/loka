@@ -1604,6 +1604,7 @@ impl RunnerStore {
             return Err(HandoffRunnerError::InvalidRequest(crate::backends::OPENCODE_DISABLED));
         }
         let mut tx = self.pool.begin().await?;
+        let mut moved_efforts = crate::effort::EffortCatalog::default();
         if let Some(runner_id) = target.runner_id {
             let capabilities = sqlx::query_scalar::<_, Value>(
                 "SELECT w.capabilities FROM world_runners w
@@ -1623,6 +1624,7 @@ impl RunnerStore {
             if !crate::backends::allowed_on(cli, Some(&capabilities)) {
                 return Err(HandoffRunnerError::InvalidRequest(crate::backends::OPENCODE_DISABLED));
             }
+            moved_efforts = crate::effort::EffortCatalog::from_capabilities(&capabilities);
         }
         let agent = sqlx::query_as::<_, (Option<Uuid>, String, String, Option<String>, Option<Value>)>(
             "SELECT runner_id, cli, model, inbox_claimed_by, pending_move FROM agent_profiles
@@ -1680,7 +1682,7 @@ impl RunnerStore {
             Some(Value::Null) => Some(Value::Null),
             Some(Value::String(raw)) => {
                 let trimmed = raw.trim().to_ascii_lowercase();
-                if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none") {
+                if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none" | "auto") {
                     Some(Value::Null)
                 } else if crate::backends::AGENT_REASONING_EFFORTS.contains(&trimmed.as_str()) {
                     Some(Value::String(trimmed))
@@ -1705,7 +1707,7 @@ impl RunnerStore {
         .bind(&effort_patch)
         .execute(&mut *tx)
         .await?;
-        crate::world::clamp_agent_efforts_in(&mut tx, agent_id, cli, model)
+        crate::world::clamp_agent_efforts_in(&mut tx, agent_id, cli, model, Some(&moved_efforts))
             .await
             .map_err(HandoffRunnerError::Internal)?;
         let session_id = sqlx::query_scalar::<_, Uuid>(
@@ -3491,6 +3493,13 @@ impl RunnerStore {
         .bind(owner)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    pub async fn agent_capabilities(&self, agent: &crate::world::WorldAgent) -> Result<Option<Value>> {
+        let Some(owner) = agent.owner_user_id else {
+            return Ok(None);
+        };
+        Ok(self.agent_runner(owner, agent.id).await?.map(|runner| runner.capabilities))
     }
 
     pub async fn backend_change_requires_handoff(

@@ -186,7 +186,7 @@ export function GlobalDictation() {
   const show = busy || notice !== null;
   return (
     <MotionConfig reducedMotion="user">
-      <div className="pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,calc(1rem+env(safe-area-inset-bottom)))] z-95 flex justify-center px-4">
+      <div className="pointer-events-none fixed inset-x-0 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] md:bottom-[max(1.5rem,calc(1rem+env(safe-area-inset-bottom)))] z-95 flex justify-center px-4">
         <AnimatePresence>
           {show && (
             <motion.div key="global-dictation" {...BOTTOM_TOAST_MOTION} className={cn(TOAST_CARD, "pointer-events-auto w-full max-w-[min(32rem,calc(100vw-2rem))]")}>

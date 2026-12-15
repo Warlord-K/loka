@@ -324,7 +324,6 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const hintOnSync = useRef(false);
   const openActionRef = useRef<(action: OpenAction) => void>(() => {});
   const windowOpenRef = useRef(false);
-  const overlayRef = useRef(false);
   const sideHostRef = useRef(false);
   const chatBesideRef = useRef<(target: string | null) => void>(() => {});
   const lastChatTabKeyRef = useRef<string | null>(null);
@@ -775,7 +774,6 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const menu = windowOpen && (Boolean(reports) || creatingAgent || (centerHosted && !hasNonTabModal) || dialog?.kind !== "plot");
   const otherMenu = Boolean(board) || creatingAgent || Boolean(voiceAgentId) || history !== false || quick !== false || chatOpen || notesOpen || listsOpen || youOpen || dialog?.kind === "plot" || paletteOpen;
   windowOpenRef.current = windowOpen;
-  overlayRef.current = paletteOpen || Boolean(benchOver);
 
   const dialogAgent = dialog?.kind === "resident" ? allAgents.find((a) => a.id === dialog.id) ?? null : null;
   const lowerWindow = foregroundWindowLayer(windowLayers, { terminal: terminalWindowed, agent: Boolean(dialogAgent), chat: chatOpen });
@@ -1413,7 +1411,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       chatChannel, chatAgent, agentMessageFocus, setAgentMessageFocus, agentTabRequest, setAgentTabRequest,
       messageJump, setMessageJump, chatFocus, chatChannelFocus, chatLast, rememberChat, chatAgentsRef, recentAgents, recent,
       windowSyncNonce, setWindowSyncNonce, pagesReport, setPagesReport, workspacesReport, setWorkspacesReport,
-      lastAgentsView, setLastAgentsView, lastAcademy, lastWindowSync, railNavigation, hintOnSync, openViewRef, windowOpenRef, overlayRef,
+      lastAgentsView, setLastAgentsView, lastAcademy, lastWindowSync, railNavigation, hintOnSync, openViewRef, windowOpenRef,
       boardSelection, boardId, workspaceDetail, setWorkspaceDetail, railDetail, inWorkspace, focusedTeamRecord,
       clearMessageFocus, dismissMessageFocus, showAuxiliary, closeChat, closePanelsForNavigation,
       navigate, navigateRef, navigateSurface, openTerminal, runTerminalCommand, openSettings, openAgent, openSection,

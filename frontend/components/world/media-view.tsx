@@ -13,6 +13,7 @@ import { EASE_SMOOTH, SCRIM_MOTION } from "./motion";
 import { clock, PreviewVideo, useNearViewport, VideoPlayer } from "./video-player";
 import { ICON_BTN, MEDIA_FRAME, MEDIA_FRAME_INTERACTIVE } from "./styles";
 import { ZoomableImage } from "./zoomable-image";
+import { ImageMenu, useImageMenu } from "./message-menu";
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const VIDEO_TYPES = ["video/mp4", "video/webm", "video/quicktime"];
@@ -82,9 +83,11 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
   const many = items.length > 1;
   const zoomKeys = useRef<((e: KeyboardEvent) => boolean) | null>(null);
   const [zoom] = useState(() => zoomFrom(takeOrigin()));
+  const menu = useImageMenu();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (typesIntoField(e.target) || document.querySelector("[cmdk-dialog]")) return;
+      if (e.target instanceof Element && e.target.closest("[role=menu]")) return;
       if (zoomKeys.current?.(e)) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -108,6 +111,7 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
   if (!item) return null;
   const url = mediaUrl(item);
   const desktop = isDesktopApp();
+  const picture = !isVideo(item.mime);
   return createPortal(
     <motion.div {...SCRIM_MOTION} className="fixed inset-0 z-96 grid place-items-center bg-w-scrim/80 p-2 sm:p-4" onClick={onClose} role="dialog" aria-modal="true" aria-label={item.name || "Media"}>
       <div className="relative flex h-full w-full flex-col items-center gap-2" onClick={(e) => e.stopPropagation()}>
@@ -138,7 +142,13 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
             <X size={18} weight="bold" />
           </button>
         </motion.div>
-        <motion.div initial={zoom.initial} animate={{ opacity: 1, x: 0, y: 0, scale: 1, transition: ZOOM_IN }} exit={zoom.exit} className="flex min-h-0 w-full flex-1 flex-col items-center">
+        <motion.div
+          initial={zoom.initial}
+          animate={{ opacity: 1, x: 0, y: 0, scale: 1, transition: ZOOM_IN }}
+          exit={zoom.exit}
+          onContextMenu={picture ? (e) => menu.onContextMenu(e, { url, name: item.name || "picture" }) : undefined}
+          className="flex min-h-0 w-full flex-1 flex-col items-center"
+        >
           {isVideo(item.mime) ? (
             <div className="grid min-h-0 w-full flex-1 place-items-center @container-size" onClick={(e) => e.target === e.currentTarget && onClose()}>
               <VideoPlayer key={url} src={url} name={item.name || "Video"} keys={zoomKeys} fit />
@@ -147,6 +157,7 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
             <ZoomableImage key={url} src={url} alt={item.name || "Picture"} keys={zoomKeys} onDismiss={onClose} />
           )}
         </motion.div>
+        <ImageMenu at={menu.at} image={menu.image} onClose={menu.close} className="z-100!" />
       </div>
     </motion.div>,
     document.body,
@@ -233,6 +244,7 @@ function clampRatio(ratio: number, min: number, max: number): number {
 
 export function ZoomImage({ src, alt, className }: { src: string; alt: string; className?: string }) {
   const [open, setOpen] = useState(false);
+  const menu = useImageMenu();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const near = useNearViewport(buttonRef);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
@@ -255,6 +267,10 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
         ref={buttonRef}
         type="button"
         onClick={() => setOpen(true)}
+        onContextMenu={(e) => menu.onContextMenu(e, { url: src, name: alt || "picture", open: () => setOpen(true) })}
+        data-menu-image={src}
+        data-menu-image-name={alt || "picture"}
+        data-menu-image-open=""
         aria-label={alt ? `Open ${alt}` : "Open larger"}
         style={!near && box ? { width: `${box.width}px`, height: `${box.height}px` } : undefined}
         className={cn("inline-block max-w-full cursor-zoom-in align-top outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal", MEDIA_FRAME_INTERACTIVE)}
@@ -265,6 +281,7 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
           <span aria-hidden className={cn("block h-full w-full bg-w-sand/40", className)} />
         )}
       </button>
+      <ImageMenu at={menu.at} image={menu.image} onClose={menu.close} />
       <AnimatePresence>{open && <Lightbox key="zoom" items={[{ id: src, mime: "image/png", name: alt, url: src }]} onClose={() => setOpen(false)} />}</AnimatePresence>
     </>
   );
@@ -276,6 +293,7 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
   const near = useNearViewport(hostRef);
   const [loaded, setLoaded] = useState(false);
   const [dims, setDims] = useState<MediaDims | undefined>(() => MEDIA_DIMS.get(url));
+  const menu = useImageMenu();
   useEffect(() => {
     if (!near && dims) setLoaded(false);
   }, [near, dims]);
@@ -297,11 +315,21 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
   const smallCap = dims?.naturalW && dims.naturalW < 256 ? Math.max(4, dims.naturalW / 16) : maxW;
   const tileWidth = displayRatio ? Math.max(4.5, Math.min(maxW, smallCap, maxH * displayRatio)) : undefined;
   const showImg = near || !dims;
+  const name = item.name || "picture";
   return (
-    <div ref={hostRef} className="group/media relative max-w-full shrink-0" style={displayRatio && tileWidth ? { width: `${tileWidth.toFixed(3)}rem`, maxWidth: "100%" } : undefined}>
-    <MediaActions url={url} name={item.name || "picture"} onOpen={onOpen} />
+    <div
+      ref={hostRef}
+      data-menu-image={url}
+      data-menu-image-name={name}
+      onContextMenu={(e) => menu.onContextMenu(e, { url, name, open: onOpen })}
+      className="group/media relative max-w-full shrink-0"
+      style={displayRatio && tileWidth ? { width: `${tileWidth.toFixed(3)}rem`, maxWidth: "100%" } : undefined}
+    >
+    <MediaActions url={url} name={name} onOpen={onOpen} />
+    <ImageMenu at={menu.at} image={menu.image} onClose={menu.close} />
     <button
       type="button"
+      data-menu-image-open=""
       onClick={onOpen}
       aria-label={item.name ? `Open ${item.name}` : "Open picture"}
       className={cn(

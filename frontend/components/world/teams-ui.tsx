@@ -472,7 +472,7 @@ export function TeamsView({
   const shownTeams = focusId ? teams.filter((team) => team.id === focusId && canOpenTeam(team, meId)) : teams;
   const singleTeam = shownTeams.length === 1;
   return (
-    <div className="@container/teams min-h-0 flex-1 overflow-y-auto">
+    <div className="@container/teams min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
       <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col space-y-5 px-4 py-5 @lg/teams:px-6">
         {(focusId || (canWrite && editing === null && !hideCreateButton && teams.length > 0)) && (
           <div className="flex flex-wrap items-center justify-between gap-3">

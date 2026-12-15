@@ -408,7 +408,7 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
         className={cn(PANEL, "flex max-h-full w-full max-w-3xl flex-col overflow-hidden @container", SHEET_PHONE)}
       >
         <WindowHeader title="New list" subtitle="Name it, then add one item per line." onClose={busy ? undefined : onCancel} />
-        <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto px-5 py-5 @2xl:grid-cols-[minmax(0,1fr)_16rem]">
+        <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto [scrollbar-gutter:stable] px-5 py-5 @2xl:grid-cols-[minmax(0,1fr)_16rem]">
           <div className="space-y-4">
             <label className="block">
               <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Name</span>
@@ -434,9 +434,9 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
                     title={name}
                     onClick={() => setColor(name)}
                     className={cn(
-                      "grid h-8 w-8 place-items-center rounded-md border-2 border-w-ink transition-[transform,translate,scale,rotate,box-shadow] duration-150 ease-w-press active:scale-90 motion-reduce:transform-none",
+                      "grid h-8 w-8 place-items-center rounded-md border-2 transition-[transform,translate,scale,rotate,box-shadow,border-color] duration-150 ease-w-press active:scale-90 motion-reduce:transform-none",
                       NOTE_COLORS[name],
-                      color === name ? "shadow-[0_2px_0_rgb(var(--w-ink))] ring-2 ring-w-teal ring-offset-2 ring-offset-w-paper" : "shadow-none",
+                      color === name ? "border-w-teal shadow-[0_2px_0_rgb(var(--w-teal))]" : "border-w-ink shadow-none",
                     )}
                   >
                     <Check size={12} weight="bold" className={cn("text-w-strong transition-opacity duration-150", color === name ? "opacity-100" : "opacity-0")} />
@@ -865,7 +865,7 @@ export function ListsPanel({
             <TodoBoard active={active} agents={agents} filter={filter} focus={todoFocus} onNavigate={onNavigateTodo} onFailed={setTodosFailed} />
           </div>
         ) : (
-          <div className="min-h-0 flex-1 @4xl:overflow-y-auto">
+          <div className="min-h-0 flex-1 @4xl:overflow-y-auto [scrollbar-gutter:stable]">
             <div className="min-h-full rounded-xl border-2 border-w-line bg-w-sand/60 bg-[radial-gradient(rgb(var(--w-line2))_1px,transparent_1.2px)] p-5 shadow-[inset_0_2px_10px_-4px_rgb(var(--w-ink)/0.25)] bg-size-[1.25rem_1.25rem] @xl:p-7">
             <DndContext
               sensors={noteSensors}
@@ -1065,7 +1065,7 @@ function ListPeek({ id, meId, canWrite, onClose }: { id: string; meId: string | 
             <X size={16} weight="bold" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-5 @xl:p-6">
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] p-5 @xl:p-6">
           {failed && (
             <InlineError className="mb-3" onDismiss={() => setFailed(false)}>
               Could not update that list. Try again.

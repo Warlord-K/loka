@@ -656,7 +656,7 @@ impl RunnerCoordinator {
                 .effort
                 .or_else(|| agent.reasoning_effort.clone())
                 .or_else(|| loka_shared::backends::default_chat_effort(&claimed.backend)),
-            "task" | "followup" => options.effort.or_else(|| agent.reasoning_effort.clone()),
+            "task" | "followup" | "direct" => options.effort.or_else(|| agent.reasoning_effort.clone()),
             "quick" => loka_shared::quick::asked_effort(session.asked_by.as_ref())
                 .or_else(|| agent.reasoning_effort.clone())
                 .or_else(|| loka_shared::quick::effort_for(&session.backend)),
@@ -1260,7 +1260,16 @@ impl RunnerCoordinator {
                 tracing::warn!(run = %claimed.run_id, error = %error, "Could not record runner job wake ledger");
             }
         }
-        let effort = loka_shared::backends::clamp_effort(&claimed.backend, &model, options.effort.as_deref());
+        let effort_catalog = self
+            .store
+            .effort_catalog_for(agent.id, runner.as_ref().map(|r| &r.capabilities))
+            .await?;
+        let effort = loka_shared::effort::clamp_effort_with_catalog(
+            &claimed.backend,
+            &model,
+            options.effort.as_deref(),
+            &effort_catalog,
+        );
         Ok(RunnerJob {
             lease_id: claimed.lease_id,
             run_id: claimed.run_id,

@@ -137,6 +137,15 @@ pub const FEATURES: &[Feature] = &[
         guide: "search_catalog searches Loka's curated Tools and skills catalog by outcome or name (typo-tolerant) and shows what is already installed or needs a key. Put catalog:<slug> alone on a line in chat for a 1-click install or connect card. kit lists installed skills and MCP servers and who is allowed to use each one. With the install permission, install_catalog_item installs a catalog entry directly when no OAuth or missing key is needed; install_skill and install_mcp_server add custom ones; equip allows either for an agent. Give each agent only what its job needs, since every server adds tools to every turn. Secrets are never typed into definitions or asked for in chat: use ${secret:NAME} and let {owner} add the key in Settings > Keys (environment_keys shows names you already have). When {owner} asks for something you cannot do (track Linear issues, inspect Sentry errors, read Figma designs, query Postgres), check kit and search_catalog first, then recommend catalog:<slug> or install it. setup_status tells you which device features are ready.",
     },
     Feature {
+        key: "shared-kits",
+        title: "Shareable agent and team setups",
+        line: None,
+        tools: &["publish_kit", "list_kits", "revoke_kit", "install_kit"],
+        place: None,
+        launch: None,
+        guide: "Share a reusable agent or team setup as a frozen, secret-free unlisted link or downloadable setup file with one-click preview and install across both Loka Free and Loka Pro. After building a useful agent, team, skill set or conditional schedule and watch setup, offer to share it when it fits. publish_kit snapshots only persona, rules, skills, masked MCP servers, schedules, watches and team shape (never chats, notes, memories, pages, tasks, to-dos, budgets or raw keys) and blocks publishing if any literal secret is spotted. On a local-only Mac app, owners can download the setup file from Settings > Shared setups to send to someone else. list_kits lists published setups and install counts; revoke_kit disables the preview link and new installs while already-installed copies stay untouched. When {owner} shares any setup link (including remote loka.ygpt.dev links) or token, call install_kit to preview what is inside, show required keys, stdio MCP commands, and script or HTTP schedules, and share the preview link. Owners can also open any setup link directly in the Mac app with Open in Loka or paste it in Settings > Shared setups (or Cmd K > Install shared setup from link). Setups with any stdio MCP server, script schedule, or HTTP schedule are always preview-only in chat so {owner} reviews exact commands and URLs before installing. Installed agents always start private in read_only approval mode with no elevated permissions, and imported script, HTTP and tool schedules start paused.",
+    },
+    Feature {
         key: "setup",
         title: "Setup cards: switch things on from chat",
         line: Some("when setup is needed (device, CLI sign-in, Slack, browser, Mac apps, GitHub feed), call setup_status and put setup:<key> alone on a line for a one-click fix card."),

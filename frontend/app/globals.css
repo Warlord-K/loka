@@ -1101,8 +1101,25 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  :where([class*="focus-visible:ring"], [class*="focus-visible:border"]):focus-visible {
+    outline: none;
+  }
+
   ::selection {
     background: hsl(40 90% 56% / 0.25);
+  }
+
+  @media (max-width: 47.99rem) {
+    [data-tab-edge] {
+      mask-image: linear-gradient(to top, transparent, #000 1.5rem);
+    }
+    [data-tab-edge]::after {
+      content: "";
+      display: block;
+      flex-shrink: 0;
+      grid-column: 1 / -1;
+      height: 1.5rem;
+    }
   }
 
   input,

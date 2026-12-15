@@ -287,7 +287,7 @@ pub fn parse_feed(bytes: &[u8]) -> Result<(Option<String>, Vec<FeedItem>)> {
     Ok((feed.title.map(|t| plain_text(&t.content)).filter(|t| !t.is_empty()), items))
 }
 
-fn allow_private() -> bool {
+pub(crate) fn allow_private() -> bool {
     std::env::var("WORLD_FEEDS_ALLOW_PRIVATE").map(|v| v == "true" || v == "1").unwrap_or(false)
 }
 

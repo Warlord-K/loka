@@ -311,8 +311,24 @@ impl Server {
                 "category": { "type": "string", "enum": ["engineering", "productivity", "communication", "data", "design", "research", "automation"], "description": "Optional category filter" },
                 "kind": { "type": "string", "enum": ["mcp_server", "skill"], "description": "Optional kind filter" }
             }), &[]),
-            tool("rules", "List the rules agents follow: global ones and your owner's own, with ids, scope (talk, work or all), optional domain and whether each is on. Long rules are shortened in the list; pass id to read one in full before changing it.", json!({"id": {"type": "string", "description": "A rule id or its first characters, to read that rule in full"}, "domain": s("Optional domain slug filter, such as ops-fleet or loka")}), &[]),
-            tool("read_rules", "Read domain-scoped org and owner rules on demand. With no domain, lists available rule domains with counts. Pass domain (a slug like ops-fleet, loka or x-posting) to read every enabled rule in that domain in full.", json!({"domain": s("Optional domain slug to read in full, such as ops-fleet, loka or x-posting")}), &[]),
+            tool("list_kits", "List your owner's published shareable agent and team kits, with title, kind, version, install count, active or revoked status, and share link.", json!({}), &[]),
+            tool("publish_kit", "Publish one of your owner's agents or teams as a shareable kit with a 1-click preview and install link. Snapshots only persona, rules, skills, masked MCP servers, schedules, watches and team shape (never messages, notes, memories, reports, todos, tasks, budgets or secrets). Refuses to publish if any literal secret is found.", json!({
+                "kind": { "type": "string", "enum": ["agent", "team"], "description": "agent (default) or team" },
+                "agent": s("Agent name or slug for an agent kit, optional, defaults to you"),
+                "team": s("Team name, slug or id for a team kit"),
+                "title": s("Optional public kit title"),
+                "summary": s("Optional short description shown on the preview page"),
+                "expires_in_days": { "type": "integer", "description": "Optional expiry in days (1 to 365)" }
+            }), &[]),
+            tool("revoke_kit", "Revoke a published kit by id, token or link. Stops the preview page and new installs; already-installed copies stay untouched.", json!({
+                "kit": s("Kit id, token or /kit/ link from list_kits")
+            }), &["kit"]),
+            tool("install_kit", "Preview or install a shared setup from a token or full https://.../kit/<token> link (works across Loka Free and Loka Pro, including remote links from loka.ygpt.dev). Without confirm true, returns a full preview and install link. Always preview-only for any setup that includes stdio MCP servers, script schedules, or HTTP schedules so your owner reviews exact commands and URLs and clicks Install in Loka. With confirm true on setups with none of those, installs in strict read_only mode with no elevated permissions.", json!({
+                "kit": s("Setup token, https://.../kit/<token> URL, or loka://kit/<token> link"),
+                "confirm": { "type": "boolean", "description": "true to install now after your owner explicitly agreed (preview-only when the setup has any stdio MCP server, script schedule, or HTTP schedule)" }
+            }), &["kit"]),
+            tool("rules", "List the rules agents follow: global ones and your owner's own, with ids, scope (talk, work or all), optional domain and whether each is on. Long rules are shortened in the list; pass id to read one in full before changing it.", json!({"id": {"type": "string", "description": "A rule id or its first characters, to read that rule in full"}, "domain": s("Optional domain slug filter, such as fal-fleet or loka")}), &[]),
+            tool("read_rules", "Read domain-scoped org and owner rules on demand. With no domain, lists available rule domains with counts. Pass domain (a slug like ops-fleet, loka or x-posting) to read every enabled rule in that domain in full.", json!({"domain": s("Optional domain slug to read in full, such as fal-fleet, loka or x-posting")}), &[]),
         ];
         tools.push(tool("start_task", "Start a task, or resume one that failed, timed out, is blocked or sits in review (even when its session was archived: a fresh session continues on the same branch with the last report). start_task is an action in your reply's actions block, not a tool: calling this starts nothing, checks the quest and tells you whether a run would be queued or why not, and returns the exact action to add.", json!({ "task_id": s("The task id"), "brief": s("Approach, constraints, what done looks like") }), &["task_id"]));
         if self.can(powers::ASSIGN_OTHERS) {

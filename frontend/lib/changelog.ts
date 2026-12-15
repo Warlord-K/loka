@@ -7,12 +7,15 @@ export type ChangelogEntry = {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-15",
-    title: "Terminal font picker, Cmd W closes tabs, and a new welcome guide",
+    title: "Shared setups, a terminal font picker, Cmd W closes tabs, and a new welcome guide",
     items: [
+      "**Shared agent and team setups**: open an unlisted setup link straight in the Loka Mac app, paste a link or import a setup file in Settings > Shared setups or Cmd K, and download a setup file to share any agent or team.",
       "**Terminal font**: choose an installed monospace font in Settings > Terminal. The change applies across the Terminal tab, Folders and workspaces while your shells keep running.",
       "**Cmd W closes the tab in front**: it closes the focused tab or split instead of hiding the whole window, and falls back to closing the window only when no tab can close.",
       "**A new Welcome to Loka guide**: the welcome page in Pages shows how Loka works in three steps and has cards that open each part of the app. Home puts it first in Getting started, which counts setup as your first step and adds building your team.",
-      "Headers in Tasks, Agents, Lists, Pages and Workspaces fold to icons in narrow split views instead of overflowing, search fields share one compact size, empty screens stay put as you resize, and agent cards show a Message button.",
+      "**Per-agent reasoning effort**: pick a default when creating or editing an agent. Each agent shows only the levels its coding tool and model support, shows its default in chat, and you can still change effort per message.",
+      "Select command output in chat to copy or quote it, and right-click any picture to copy it, save it, copy its link or open it full size.",
+      "Headers fold to icons in narrow splits, search fields share one compact size, agent cards show a Message button, and the town loads only when you explore it, with one Exit button and Cmd \\ to start or stop.",
       "Condition waits and scheduled scripts finish and clean up without leaving stuck runs behind, stopping a single check keeps the wait polling, and running counts show only real agent work.",
     ],
   },

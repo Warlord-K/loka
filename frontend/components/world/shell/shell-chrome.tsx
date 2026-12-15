@@ -1,10 +1,10 @@
 "use client";
 
 import { memo } from "react";
-import { ArrowsIn, ArrowsOut, Bell, GearSix, House, MagnifyingGlass, MapPin, Scroll, SidebarSimple, X } from "@phosphor-icons/react";
+import { ArrowsIn, Bell, GearSix, House, MagnifyingGlass, MapPin, Scroll, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
-import { AppHeader, AppRail, PHONE_HIDE, SHELL_LEFT, STAGE_TOP, TalkButton } from "../app-rail";
+import { AppHeader, AppRail, PHONE_HIDE, TalkButton } from "../app-rail";
 import { DesktopStatusButton } from "../desktop-devices";
 import { areaName, districtOf } from "../districts";
 import { BellButton, ProfileMenu, ProfileMenuBody } from "../hud";
@@ -12,7 +12,7 @@ import { Keycap } from "../keycap";
 import { openWorldLink, WorldLinkButton } from "../message-links";
 import { Minimap } from "../minimap";
 import { AppTabBar, useMediaQuery } from "../mobile-shell";
-import { BOTTOM_TOAST_MOTION, POPOVER_MOTION } from "../motion";
+import { BOTTOM_TOAST_MOTION, EASE_SMOOTH } from "../motion";
 import { MusicDock } from "../music-ui";
 import { LokaMark } from "../loka-mark";
 import { BAR_CHIP, BAR_ICON, BTN_SECONDARY, HUD_GROUP, PIXEL } from "../styles";
@@ -40,25 +40,6 @@ export const ShellChrome = memo(function ShellChrome() {
   const wide = useMediaQuery("(min-width: 1024px)", true);
   const phone = useMediaQuery("(max-width: 767px)", false);
   const compact = canRead && !wide;
-  const stopExploring = () => {
-    engine.setImmersive(false);
-    engine.engineRef.current?.rest();
-    engine.setStarted(false);
-  };
-
-  const exitButton = (
-    <button
-      type="button"
-      onClick={stopExploring}
-      aria-label="Stop exploring"
-      title="Stop exploring"
-      className={cn(BAR_CHIP, "flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-w-sm font-semibold text-w-text")}
-    >
-      <ArrowsIn size={16} weight="bold" />
-      Exit
-    </button>
-  );
-
   const orgPill = (where: "header" | "rail" | "sheet") => (
     <span className="flex h-9 items-center gap-2 px-1 text-w-strong">
       <LokaMark className="h-6 w-6 shrink-0" />
@@ -99,7 +80,6 @@ export const ShellChrome = memo(function ShellChrome() {
       </div>
       <div className="pointer-events-none fixed inset-0 z-20 text-w-text *:pointer-events-auto">
         <AppHeader hidden={chromeHidden} floating={bare} boot={engine.shellBoot} collapse={canRead} org={compact ? null : orgPill("header")} search={<TopSearch onSearch={nav.openPalette} />}>
-          <AnimatePresence initial={false}>{bare && <motion.div key="exit-explore" {...POPOVER_MOTION} className="origin-right">{exitButton}</motion.div>}</AnimatePresence>
           {nav.worldLink?.kind === "place" && nav.linkedPlaceName && (
             <div className={cn(HUD_GROUP, "h-8")} role="group" aria-label={`Linked place ${nav.linkedPlaceName}`}>
               <button type="button" onClick={() => openWorldLink("place", nav.worldLink!.id)} className="flex max-w-48 items-center gap-1.5 px-2 text-w-sm font-semibold hover:bg-w-field">
@@ -171,145 +151,122 @@ export const ShellChrome = memo(function ShellChrome() {
   );
 });
 
+const HUD_TOP = {
+  initial: { opacity: 0, y: -8 },
+  animate: { opacity: 1, y: 0, transition: { type: "spring", bounce: 0, visualDuration: 0.36, delay: 0.16, opacity: { duration: 0.2, delay: 0.16 } } },
+  exit: { opacity: 0, y: -4, transition: { duration: 0.12, ease: EASE_SMOOTH } },
+} as const;
+const HUD_BOTTOM = {
+  initial: { opacity: 0, y: 8 },
+  animate: { opacity: 1, y: 0, transition: { type: "spring", bounce: 0, visualDuration: 0.36, delay: 0.22, opacity: { duration: 0.2, delay: 0.22 } } },
+  exit: { opacity: 0, y: 4, transition: { duration: 0.12, ease: EASE_SMOOTH } },
+} as const;
+
 export const ShellStageHud = memo(function ShellStageHud() {
   const data = useWorldDataSlice();
   const nav = useWorldNavSlice();
   const engine = useWorldEngineSlice();
   const { bare, hudHide } = useWorldChromeSlice();
   const { me, notes, regionId, regionDetail, feed } = data;
-  const { started, pinned, setPinned, setImmersive, touch, focus, focusAgent, scene, sceneRoom, engineRef } = engine;
-  const wide = useMediaQuery("(min-width: 1024px)", true);
-
-  const stopExploring = () => {
-    setImmersive(false);
-    engineRef.current?.rest();
-    engine.setStarted(false);
-  };
-
-  const exitButton = (
-    <button
-      type="button"
-      onClick={stopExploring}
-      aria-label="Stop exploring"
-      title="Stop exploring"
-      className={cn(BAR_CHIP, "flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-w-sm font-semibold text-w-text")}
-    >
-      <ArrowsIn size={16} weight="bold" />
-      Exit
-    </button>
-  );
-
-  const bellButton = <BellButton unread={notes.unread} open={nav.notesOpen} onClick={nav.openNotes} />;
+  const { started, touch, focus, focusAgent, scene, sceneRoom, engineRef } = engine;
+  const playing = started && engine.townHandoff !== "leave";
+  const hudOn = bare && playing;
+  const linkedPlace = nav.worldLink?.kind === "place" ? nav.linkedPlaceName : null;
 
   return (
     <>
-      {started && !nav.windowOpen && (
-        <div
-          style={{ transform: bare && pinned ? `translate(var(--shell-left, ${SHELL_LEFT}), ${STAGE_TOP})` : "translate(0px, 0px)" }}
-          className={cn("absolute left-3 top-3 z-30 flex items-center gap-1.5 transition-[transform,opacity] duration-180 ease-w-out motion-reduce:transition-none", hudHide)}
-        >
-          <button
-            type="button"
-            onClick={() => (bare ? setPinned((v) => !v) : setImmersive(true))}
-            aria-pressed={bare ? pinned : undefined}
-            aria-label={!bare ? "Explore full screen" : pinned ? "Hide the sidebar and top bar" : "Show the sidebar and top bar"}
-            title={!bare ? "Explore full screen (Cmd \\)" : pinned ? "Hide menu (Cmd \\)" : "Show menu (Cmd \\)"}
-            className={cn(BAR_CHIP, "flex h-8 items-center gap-1.5 px-2.5 text-w-sm font-semibold text-w-text")}
-          >
-            <span className="grid">
-              <ArrowsOut size={16} weight="bold" className={cn("col-start-1 row-start-1 transition-opacity duration-150", bare ? "opacity-0" : "opacity-100")} />
-              <SidebarSimple size={16} weight={pinned ? "fill" : "bold"} className={cn("col-start-1 row-start-1 transition-opacity duration-150", bare ? "opacity-100" : "opacity-0")} />
-            </span>
-            <span className="grid">
-              {(["Full screen", "Menu", "Hide menu"] as const).map((label) => (
-                <span key={label} className={cn("col-start-1 row-start-1 transition-opacity duration-150", label === (!bare ? "Full screen" : pinned ? "Hide menu" : "Menu") ? "opacity-100" : "opacity-0")}>
-                  {label}
-                </span>
-              ))}
-            </span>
-          </button>
-          <AnimatePresence initial={false}>
-            {(!(bare && pinned) || !wide) && (
-              <motion.div key="explore-exit" {...POPOVER_MOTION} className="flex origin-left items-center gap-1.5">
-                {exitButton}
-              </motion.div>
-            )}
-          </AnimatePresence>
-          <AnimatePresence initial={false}>
-            {bare && !pinned && (
-              <motion.div key="bare-tools" {...POPOVER_MOTION} className="flex origin-left items-center gap-1.5">
-                {bellButton}
-              </motion.div>
-            )}
-          </AnimatePresence>
-          {!wide && nav.worldLink?.kind === "place" && nav.linkedPlaceName && (
-            <div className={cn(HUD_GROUP, "h-8 min-w-0")} role="group" aria-label={`Linked place ${nav.linkedPlaceName}`}>
-              <button type="button" onClick={() => openWorldLink("place", nav.worldLink!.id)} className="flex min-w-0 max-w-40 items-center gap-1.5 px-2 text-w-sm font-semibold hover:bg-w-field">
-                <MapPin size={14} weight="fill" className="shrink-0" />
-                <span className="truncate">{nav.linkedPlaceName}</span>
+      <div className={cn("pointer-events-none absolute left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-30", HUD_FADE, hudHide)}>
+        <AnimatePresence>
+          {hudOn && (
+            <motion.div key="explore-hud" {...HUD_TOP} className="pointer-events-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={engine.stopExploring}
+                aria-label="Stop exploring"
+                title={"Stop exploring (Cmd \\)"}
+                className={cn(BAR_CHIP, "flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-w-sm font-semibold text-w-text")}
+              >
+                <ArrowsIn size={16} weight="bold" />
+                Exit
               </button>
-              <button type="button" aria-label={`Close ${nav.linkedPlaceName} link`} onClick={nav.clearWorldLink} className="grid w-8 shrink-0 place-items-center hover:bg-w-field">
-                <X size={13} weight="bold" />
-              </button>
-            </div>
+              <BellButton unread={notes.unread} open={nav.notesOpen} onClick={nav.openNotes} />
+              {linkedPlace && (
+                <div className={cn(HUD_GROUP, "h-8 min-w-0")} role="group" aria-label={`Linked place ${linkedPlace}`}>
+                  <button type="button" onClick={() => openWorldLink("place", nav.worldLink!.id)} className="flex min-w-0 max-w-40 items-center gap-1.5 px-2 text-w-sm font-semibold hover:bg-w-field">
+                    <MapPin size={14} weight="fill" className="shrink-0" />
+                    <span className="truncate">{linkedPlace}</span>
+                  </button>
+                  <button type="button" aria-label={`Close ${linkedPlace} link`} onClick={nav.clearWorldLink} className="grid w-8 shrink-0 place-items-center hover:bg-w-field">
+                    <X size={13} weight="bold" />
+                  </button>
+                </div>
+              )}
+            </motion.div>
           )}
-        </div>
-      )}
-
-      {started && (
-        <div aria-hidden={nav.overlay || undefined} className={cn("pointer-events-none absolute inset-x-0 flex p-3 sm:p-4", HUD_FADE, hudHide, touch && focus ? "bottom-24 justify-center sm:bottom-28" : "bottom-0 justify-start")}>
-          {touch && focus ? (
-            <button
-              type="button"
-              onClick={() => focus && engineRef.current?.interact(focus)}
-              className={cn(PIXEL, "pointer-events-auto animate-w-rise rounded-lg border border-w-line2 bg-w-paper px-6 py-3 text-w-lg shadow-[0_8px_24px_-18px_rgb(var(--w-ink)/0.45)] transition-transform duration-150 active:scale-[0.98] motion-reduce:animate-none")}
-            >
-              {focusAgent ? `Talk to ${focusAgent.name}` : engineRef.current?.labelOf(focus) ?? "Take a look"}
-            </button>
-          ) : scene ? null : touch ? (
-            <p className={cn(PIXEL, "rounded-lg bg-w-scrim/70 px-3 py-1.5 text-w-xs text-w-onscrim/85")}>Tap to walk. Tap someone to talk.</p>
-          ) : (
-            <p style={{ transform: bare && pinned ? `translateX(${SHELL_LEFT})` : "translateX(0px)" }} className="hidden items-center gap-3 rounded-md bg-w-scrim/78 px-2.5 py-1.5 text-w-xs text-w-onscrim/85 transition-transform duration-180 ease-w-out motion-reduce:transition-none xl:flex">
-              <span className="flex items-center gap-1.5">
-                <span className="flex gap-0.5">
-                  {["W", "A", "S", "D"].map((k) => (
-                    <Keycap key={k} tone="scrim" size="sm">
-                      {k}
-                    </Keycap>
-                  ))}
-                </span>
-                walk
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Keycap tone="scrim" size="sm">E</Keycap>
-                talk
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Keycap tone="scrim" size="sm">?</Keycap>
-                shortcuts
-              </span>
-            </p>
-          )}
-        </div>
-      )}
-
-      <div className="pointer-events-none absolute right-3 top-3 z-40 flex flex-col items-end gap-2">
-        <MusicDock open={nav.musicOpen && engine.inside} meId={me?.id ?? null} onClose={() => nav.setMusicOpen(false)} />
-        {nav.mapShown && started && !scene && (
-          <div aria-hidden={nav.overlay || undefined} className={cn(HUD_FADE, hudHide)}>
-            <Minimap
-              engine={engineRef}
-              area={regionId === HEARTH || districtOf(regionId) ? areaName(regionId) : regionDetail?.region.name ?? "Loka"}
-              open={nav.mapOpen}
-              onToggle={() => nav.setMapOpen((o) => !o)}
-              onTravel={nav.openTravelFromMap}
-            />
-          </div>
-        )}
+        </AnimatePresence>
       </div>
 
-      {started && scene && (
-        <div aria-hidden={nav.overlay || undefined} className={cn("pointer-events-none absolute inset-x-0 top-3 z-20 flex justify-center px-3", HUD_FADE, hudHide)}>
+      <div aria-hidden={nav.overlay || undefined} className={cn("pointer-events-none absolute inset-x-0 bottom-0 z-20 flex px-[max(0.75rem,env(safe-area-inset-left))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 sm:pb-4", HUD_FADE, hudHide, touch && focus ? "justify-center" : "justify-start")}>
+        <AnimatePresence mode="popLayout">
+          {playing &&
+            (touch && focus ? (
+              <motion.button
+                key="talk"
+                {...HUD_BOTTOM}
+                type="button"
+                onClick={() => focus && engineRef.current?.interact(focus)}
+                className={cn(PIXEL, "pointer-events-auto mb-20 rounded-lg border border-w-line2 bg-w-paper px-6 py-3 text-w-lg shadow-[0_8px_24px_-18px_rgb(var(--w-ink)/0.45)] active:scale-[0.98] sm:mb-24")}
+              >
+                {focusAgent ? `Talk to ${focusAgent.name}` : engineRef.current?.labelOf(focus) ?? "Take a look"}
+              </motion.button>
+            ) : scene ? null : touch ? (
+              <motion.p key="touch-hint" {...HUD_BOTTOM} className={cn(PIXEL, "rounded-lg bg-w-scrim/70 px-3 py-1.5 text-w-xs text-w-onscrim/85")}>
+                Tap to walk. Tap someone to talk.
+              </motion.p>
+            ) : (
+              <motion.p key="key-hint" {...HUD_BOTTOM} className="hidden items-center gap-3 rounded-md bg-w-scrim/78 px-2.5 py-1.5 text-w-xs text-w-onscrim/85 xl:flex">
+                <span className="flex items-center gap-1.5">
+                  <span className="flex gap-0.5">
+                    {["W", "A", "S", "D"].map((k) => (
+                      <Keycap key={k} tone="scrim" size="sm">
+                        {k}
+                      </Keycap>
+                    ))}
+                  </span>
+                  walk
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Keycap tone="scrim" size="sm">E</Keycap>
+                  talk
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <Keycap tone="scrim" size="sm">?</Keycap>
+                  shortcuts
+                </span>
+              </motion.p>
+            ))}
+        </AnimatePresence>
+      </div>
+
+      <div className="pointer-events-none absolute right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))] z-40 flex flex-col items-end gap-2">
+        <MusicDock open={nav.musicOpen && engine.inside} meId={me?.id ?? null} onClose={() => nav.setMusicOpen(false)} />
+        <AnimatePresence>
+          {nav.mapShown && playing && !scene && (
+            <motion.div key="minimap" {...HUD_TOP} aria-hidden={nav.overlay || undefined} className={cn(HUD_FADE, hudHide)}>
+              <Minimap
+                engine={engineRef}
+                area={regionId === HEARTH || districtOf(regionId) ? areaName(regionId) : regionDetail?.region.name ?? "Loka"}
+                open={nav.mapOpen}
+                onToggle={() => nav.setMapOpen((o) => !o)}
+                onTravel={nav.openTravelFromMap}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {playing && scene && (
+        <div aria-hidden={nav.overlay || undefined} className={cn("pointer-events-none absolute inset-x-0 top-[max(0.75rem,env(safe-area-inset-top))] z-20 flex justify-center px-3 max-sm:top-[calc(max(0.75rem,env(safe-area-inset-top))+2.75rem)]", HUD_FADE, hudHide)}>
           <div className="pointer-events-auto flex items-center gap-2 rounded-lg border-2 border-w-ink bg-w-paper/95 py-1 pl-3 pr-1 text-w-sm shadow-[0_3px_0_rgb(var(--w-ink))]">
             <span className={cn(PIXEL, "max-w-48 truncate")}>{sceneRoom?.spec.title ?? scene.title}</span>
             {!touch && <span className="hidden text-w-muted sm:inline">Esc or the door to leave</span>}
@@ -322,8 +279,12 @@ export const ShellStageHud = memo(function ShellStageHud() {
 
       <ul
         aria-hidden={nav.overlay || undefined}
-        style={{ transform: bare && pinned ? `translateX(${SHELL_LEFT})` : "translateX(0px)" }}
-        className={cn("pointer-events-none fixed bottom-[max(3rem,calc(2.75rem+env(safe-area-inset-bottom)))] left-[max(0.75rem,env(safe-area-inset-left))] z-20 flex max-w-[calc(100vw-1.5rem)] flex-col items-start gap-2 transition-transform duration-180 ease-w-out motion-reduce:transition-none sm:absolute sm:bottom-12 sm:left-3", HUD_FADE, hudHide)}
+        className={cn(
+          "pointer-events-none fixed left-[max(0.75rem,env(safe-area-inset-left))] z-20 flex max-w-[calc(100vw-1.5rem)] flex-col items-start gap-2 sm:absolute sm:bottom-14 sm:left-4",
+          bare ? "bottom-[calc(3.75rem+env(safe-area-inset-bottom))]" : "bottom-[max(5rem,calc(4.75rem+env(safe-area-inset-bottom)))]",
+          HUD_FADE,
+          hudHide,
+        )}
       >
         <AnimatePresence mode="popLayout" initial={false}>
           {feed.map((f) => (

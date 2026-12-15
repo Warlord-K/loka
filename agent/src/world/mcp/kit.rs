@@ -343,6 +343,186 @@ impl Server {
                     )),
                 }
             }
+            "list_kits" => {
+                let owner = self.caller.owner_user_id.ok_or_else(|| anyhow!("no owner for this agent"))?;
+                let org = self.caller.org_id.ok_or_else(|| anyhow!("no organization for this agent"))?;
+                let kits = self.store.list_kits(owner, org, self.admin_reach().await).await?;
+                if kits.is_empty() {
+                    return Ok("No published kits yet. Use publish_kit to share an agent or team setup.".into());
+                }
+                let lines: Vec<String> = kits
+                    .into_iter()
+                    .map(|k| {
+                        let state = if k.revoked_at.is_some() {
+                            "revoked"
+                        } else if k.expires_at.is_some_and(|e| e <= chrono::Utc::now()) {
+                            "expired"
+                        } else {
+                            "active"
+                        };
+                        format!("- {} [{} v{}, {}, {} installs] id={} {}", k.title, k.kind, k.version, state, k.install_count, k.id, k.url)
+                    })
+                    .collect();
+                Ok(lines.join("\n"))
+            }
+            "publish_kit" => {
+                let owner = self.caller.owner_user_id.ok_or_else(|| anyhow!("no owner for this agent"))?;
+                let org = self.caller.org_id.ok_or_else(|| anyhow!("no organization for this agent"))?;
+                let kind = match arg("kind") {
+                    Some(raw) => loka_shared::kits::KitKind::parse(raw)?,
+                    None if arg("team").is_some() => loka_shared::kits::KitKind::Team,
+                    None => loka_shared::kits::KitKind::Agent,
+                };
+                let source_id = match kind {
+                    loka_shared::kits::KitKind::Agent => match arg("agent") {
+                        Some(name) => self.managed_agent(name).await?.id,
+                        None => self.caller.id,
+                    },
+                    loka_shared::kits::KitKind::Team => {
+                        let key = need("team")?;
+                        self.store
+                            .find_team(owner, Some(org), key)
+                            .await?
+                            .ok_or_else(|| anyhow!("no team called {key}; list_teams shows your person's teams"))?
+                            .id
+                    }
+                };
+                let req = loka_shared::kits::PublishKitRequest {
+                    kind,
+                    source_id,
+                    title: arg("title").map(str::to_string),
+                    summary: arg("summary").map(str::to_string),
+                    expires_in_days: args.get("expires_in_days").and_then(Value::as_i64),
+                };
+                match self.store.publish_kit(owner, org, req).await {
+                    Ok(published) => {
+                        let mut out = format!(
+                            "Published {} setup \"{}\" (v{}).\nPreview & 1-click install link: {}\nSetup id: {}",
+                            published.kind, published.title, published.version, published.url, published.id
+                        );
+                        if loka_shared::kits::is_local_origin(&published.url) {
+                            out.push_str("\nNote: this Loka runs locally on this Mac, so the link only opens here. Download the setup file from Settings > Shared setups to share it with someone else.");
+                        }
+                        if !published.needs.is_empty() {
+                            let items: Vec<String> = published.needs.iter().map(|n| format!("- {} ({}): {}", n.name, n.kind, n.detail)).collect();
+                            out.push_str(&format!("\nInstallers will need:\n{}", items.join("\n")));
+                        }
+                        Ok(out)
+                    }
+                    Err(loka_shared::kits::KitError::SecretsDetected(report)) => {
+                        let locs: Vec<String> = report.findings.iter().map(|f| format!("- {}: {}", f.location, f.reason)).collect();
+                        Err(anyhow!(
+                            "Blocked publishing: found {} possible secret{}.\n{}\nReplace literal values with ${{secret:KEY}} and try again.",
+                            report.findings_count,
+                            if report.findings_count == 1 { "" } else { "s" },
+                            locs.join("\n")
+                        ))
+                    }
+                    Err(err) => Err(anyhow!("{err}")),
+                }
+            }
+            "revoke_kit" => {
+                let owner = self.caller.owner_user_id.ok_or_else(|| anyhow!("no owner for this agent"))?;
+                let org = self.caller.org_id.ok_or_else(|| anyhow!("no organization for this agent"))?;
+                let key = need("kit")?;
+                let admin = self.admin_reach().await;
+                let found = self
+                    .store
+                    .get_kit_by_ref(owner, org, admin, key)
+                    .await?
+                    .ok_or_else(|| anyhow!("no kit matches {key}; check list_kits"))?;
+                let revoked = self.store.revoke_kit(owner, org, admin, found.id).await.map_err(|e| anyhow!("{e}"))?;
+                Ok(format!(
+                    "Revoked kit \"{}\" ({}). Its preview link and new installs are now disabled; already-installed copies stay untouched.",
+                    revoked.title, revoked.id
+                ))
+            }
+            "install_kit" => {
+                let owner = self.caller.owner_user_id.ok_or_else(|| anyhow!("no owner for this agent"))?;
+                let org = self.caller.org_id.ok_or_else(|| anyhow!("no organization for this agent"))?;
+                let raw = need("kit")?;
+                let resolved = self
+                    .store
+                    .resolve_public_kit(raw)
+                    .await
+                    .map_err(|e| anyhow!("{e}"))?;
+                let preview = resolved.preview;
+                let url = resolved.source_url;
+                let requires_manual_review = preview.manifest.has_stdio_or_schedule_actions();
+                let confirm = args.get("confirm").and_then(Value::as_bool).unwrap_or(false);
+                if !confirm || requires_manual_review {
+                    let mut lines = vec![
+                        format!("Setup: {} ({} setup, v{})", preview.title, preview.kind, preview.version),
+                        format!("Preview & 1-click install: {url}"),
+                    ];
+                    if let Some(author) = preview.author.as_deref() {
+                        lines.push(format!("Author: {author}"));
+                    }
+                    if !preview.summary.is_empty() {
+                        lines.push(format!("Summary: {}", preview.summary));
+                    }
+                    lines.push(format!(
+                        "Includes: {} agent(s), {} skill(s), {} MCP server(s), {} rule(s), {} schedule(s), {} watch(es){}",
+                        preview.manifest.agents.len(),
+                        preview.manifest.skills.len(),
+                        preview.manifest.mcp_servers.len(),
+                        preview.manifest.rules.len(),
+                        preview.manifest.schedules.len(),
+                        preview.manifest.watches.len(),
+                        if preview.manifest.team.is_some() { ", 1 team" } else { "" }
+                    ));
+                    if !preview.needs.is_empty() {
+                        lines.push(format!(
+                            "Keys & requirements: {}",
+                            preview.needs.iter().map(|n| format!("{} ({})", n.name, n.detail)).collect::<Vec<_>>().join("; ")
+                        ));
+                    }
+                    if requires_manual_review {
+                        let mut items = Vec::new();
+                        for cmd in &preview.stdio_commands {
+                            items.push(format!("- MCP stdio ({}): `{}`", cmd.server_name, cmd.display));
+                        }
+                        for act in &preview.schedule_actions {
+                            let label = if act.kind == loka_shared::script_schedules::KIND { "Script schedule" } else { "HTTP schedule" };
+                            items.push(format!("- {label} ({}): `{}` (installs paused)", act.schedule_name, act.display));
+                        }
+                        lines.push(format!(
+                            "Preview only - requires manual review in Loka before install:\n{}\nOpen the preview link above (click Open in Loka for the Mac app) or paste the link in Settings > Shared setups to review these exact commands and URLs and click Install.",
+                            items.join("\n")
+                        ));
+                    } else {
+                        lines.push("Open the preview link above (or paste it in Settings > Shared setups) for 1-click install, or call install_kit again with confirm true once your owner agrees.".into());
+                    }
+                    return Ok(lines.join("\n"));
+                }
+                self.require(powers::MANAGE_AGENTS)?;
+                self.require(powers::INSTALL)?;
+                let installed = self
+                    .store
+                    .install_kit_from_preview(owner, org, preview, resolved.local, loka_shared::kits::InstallKitOptions::default())
+                    .await
+                    .map_err(|e| anyhow!("{e}"))?;
+                let mut out = format!(
+                    "Installed setup \"{}\" (v{}): created {} agent(s){}. Agents start in read_only approval mode with no elevated permissions.",
+                    installed.title,
+                    installed.version,
+                    installed.created_agent_ids.len(),
+                    if installed.created_team_id.is_some() { " and 1 team" } else { "" }
+                );
+                if !installed.summary.renamed.is_empty() {
+                    out.push_str(&format!("\nRenamed: {}", installed.summary.renamed.join(", ")));
+                }
+                if !installed.needs.is_empty() {
+                    out.push_str(&format!(
+                        "\nKeys to add in Settings > Keys: {}",
+                        installed.needs.iter().filter(|n| n.kind == "secret").map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                if !installed.summary.notes.is_empty() {
+                    out.push_str(&format!("\nNotes: {}", installed.summary.notes.join(" ")));
+                }
+                Ok(out)
+            }
             "equip" => {
                 self.require(powers::INSTALL)?;
                 let target = self.managed_agent(need("agent")?).await?;

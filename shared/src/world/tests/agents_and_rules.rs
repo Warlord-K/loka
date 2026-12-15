@@ -595,8 +595,85 @@ async fn switching_cli_and_model_clamps_stored_effort_and_reasoning_effort() -> 
         .await?;
     assert_eq!(pinned_cfg["reasoning_effort"], "minimal", "tasks pinned to codex keep minimal");
 
+    let runner_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO world_runners (owner_user_id, name, platform, token_hash, status, capabilities, last_seen_at)
+         VALUES ($1, 'effort-mac', 'macos', $2, 'online', $3, NOW()) RETURNING id",
+    )
+    .bind(user)
+    .bind([*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat())
+    .bind(json!({
+        "efforts": {
+            "claude": { "opus": ["low", "medium", "high"], "haiku": [] }
+        }
+    }))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query("UPDATE agent_profiles SET runner_id = $2 WHERE id = $1")
+        .bind(agent_id)
+        .bind(runner_id)
+        .execute(&pool)
+        .await?;
+    let runner_clamped = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate {
+                cli: Some("claude".into()),
+                model: Some("opus".into()),
+                reasoning_effort: Some(json!("max")),
+                ..Default::default()
+            },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(runner_clamped.reasoning_effort.as_deref(), Some("high"));
+
+    let haiku_cleared = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate {
+                model: Some("haiku".into()),
+                ..Default::default()
+            },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(haiku_cleared.reasoning_effort, None);
+
+    store
+        .set_omp_config(
+            agent_id,
+            Some(
+                "providers:\n  custom:\n    models:\n      - id: deep\n        reasoning: true\n        thinking:\n          efforts: [low, high, max]\n      - id: plain\n        reasoning: false\n",
+            ),
+        )
+        .await?;
+    let omp_max = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate {
+                cli: Some("omp".into()),
+                model: Some("custom/deep".into()),
+                reasoning_effort: Some(json!("max")),
+                ..Default::default()
+            },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(omp_max.reasoning_effort.as_deref(), Some("max"));
+
+    let omp_plain = store
+        .update_agent(
+            agent_id,
+            &AgentUpdate { model: Some("custom/plain".into()), ..Default::default() },
+        )
+        .await?
+        .expect("agent");
+    assert_eq!(omp_plain.reasoning_effort, None);
+
+    sqlx::query("DELETE FROM agent_omp_configs WHERE agent_id = $1").bind(agent_id).execute(&pool).await?;
     sqlx::query("DELETE FROM agent_tasks WHERE id IN ($1, $2)").bind(task_id).bind(pinned_task_id).execute(&pool).await?;
     sqlx::query("DELETE FROM agent_profiles WHERE id = $1").bind(agent_id).execute(&pool).await?;
+    sqlx::query("DELETE FROM world_runners WHERE id = $1").bind(runner_id).execute(&pool).await?;
     sqlx::query("DELETE FROM users WHERE id = $1").bind(user).execute(&pool).await?;
     Ok(())
 }

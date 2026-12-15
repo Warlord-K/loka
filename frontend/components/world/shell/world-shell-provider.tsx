@@ -183,6 +183,7 @@ function useWorldShellValue({
 
   const engine = useWorldEngine({
     loaded,
+    restoreSettled: companionStore.restoreSettled,
     art: data.art,
     roster: data.roster,
     mapKey: data.mapKey,
@@ -226,7 +227,6 @@ function useWorldShellValue({
     onOpenNpc: nav.openNpc,
     pushToast,
     windowOpenRef: nav.windowOpenRef,
-    overlayRef: nav.overlayRef,
   });
 
   engineRefBridge.current = engine.engineRef.current;
@@ -857,7 +857,7 @@ function useWorldShellValue({
   }, []);
 
   useEffect(() => {
-    if (!engine.inside && !engine.engineReady) return;
+    if (!loaded) return;
     const params = new URLSearchParams(window.location.search);
     const wanted = params.get("open");
     companionStore.viewRestored.current = true;
@@ -892,7 +892,7 @@ function useWorldShellValue({
     const slot = openSlotsRef.current.find((s) => s.key === wanted.toUpperCase());
     if (slot?.onClick) slot.onClick();
     settle();
-  }, [engine.inside, engine.engineReady]);
+  }, [loaded]);
 
   const callReady = useFeature("live_voice")?.state === "ready";
   const assistantLook = useMemo(() => (assistant ? residentFor(assistant).look : null), [assistant]);
@@ -1081,8 +1081,9 @@ function useWorldShellValue({
   const homeInFront = useRef(false);
   homeInFront.current = focusedView === "home" || nav.windowKey === "home";
   const bare = engine.immersive && engine.started && !nav.windowOpen;
-  const chromeHidden = (bare && !engine.pinned) || engine.onboardingFull;
+  const chromeHidden = bare || engine.onboardingFull;
   const stageFull = bare || engine.onboardingFull;
+  const townOn = !(nav.menu && !engine.onboardingStageHidden) && !engine.townHandoff;
   const viewMotion = nav.menu ? VIEW_MOTION : MODAL_MOTION;
   const hudHide = nav.overlay ? "invisible opacity-0" : "visible opacity-100";
   const questIdentity = me?.id ?? null;
@@ -1210,6 +1211,7 @@ function useWorldShellValue({
       bare,
       chromeHidden,
       stageFull,
+      townOn,
       viewMotion,
       hudHide,
       questIdentity,
@@ -1229,6 +1231,7 @@ function useWorldShellValue({
       bare,
       chromeHidden,
       stageFull,
+      townOn,
       viewMotion,
       hudHide,
       questIdentity,

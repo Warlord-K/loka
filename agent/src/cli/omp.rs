@@ -86,6 +86,10 @@ impl CliRuntimeAdapter for OmpAdapter {
             cmd.args(["models", "--json"]);
             let listing: Value = serde_json::from_str(&crate::model_catalog::output(cmd).await?)?;
             let models_yml = tokio::fs::read_to_string(config.join("models.yml")).await.ok();
+            anyhow::ensure!(
+                listing.get("models").is_some_and(Value::is_array),
+                "omp returned no model list"
+            );
             Ok(crate::model_catalog::parse_omp(&listing, models_yml.as_deref()))
         })
     }

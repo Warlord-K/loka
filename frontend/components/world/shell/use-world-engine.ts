@@ -24,9 +24,17 @@ import type { MapItem } from "../types";
 import { arrivalFor, buildWorld, HEARTH, type World } from "../world";
 import { buildWorld as buildClassicWorld } from "../world-classic";
 import { budgetPaused, jobKinds } from "./helpers";
-import { IMMERSIVE_KEY, WELCOMED_KEY, type NavigationRequest, type ShellBoot } from "./types";
+import { WELCOMED_KEY, type NavigationRequest, type ShellBoot } from "./types";
+
+const HANDOFF_MS = 200;
+
+function reducedMotion(): boolean {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export interface WorldEngineDeps {
   loaded: boolean;
+  restoreSettled: boolean;
   art: "classic" | "new";
   roster: string;
   mapKey: string;
@@ -70,12 +78,12 @@ export interface WorldEngineDeps {
   onOpenNpc: (item: WorldItem, navigation: NavigationRequest) => void;
   pushToast: (toast: Toast) => void;
   windowOpenRef: RefObject<boolean>;
-  overlayRef: RefObject<boolean>;
 }
 
 export function useWorldEngine(deps: WorldEngineDeps) {
   const {
     loaded,
+    restoreSettled,
     art,
     roster,
     mapKey,
@@ -119,7 +127,6 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     onOpenNpc,
     pushToast,
     windowOpenRef,
-    overlayRef,
   } = deps;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -135,38 +142,10 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   const startedRef = useRef(false);
   startedRef.current = started;
 
-  const [immersive, setImmersiveState] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  useEffect(() => {
-    try {
-      if (window.localStorage.getItem(IMMERSIVE_KEY) === "1") setImmersiveState(true);
-    } catch {}
-  }, []);
-  const setImmersive = useCallback((on: boolean) => {
-    setImmersiveState(on);
-    setPinned(false);
-    try {
-      window.localStorage.setItem(IMMERSIVE_KEY, on ? "1" : "0");
-    } catch {}
-  }, []);
-  const immersiveRef = useRef(immersive);
-  immersiveRef.current = immersive;
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const toggle = e.code === "Backslash" || e.key === "\\";
-      if (!toggle || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-      if (windowOpenRef.current || overlayRef.current) return;
-      const t = e.target instanceof HTMLElement ? e.target : null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || t.closest(".cm-editor, .xterm"))) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (immersiveRef.current) setPinned((v) => !v);
-      else setImmersive(true);
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [setImmersive, windowOpenRef, overlayRef]);
+  const [immersive, setImmersive] = useState(false);
+  const [townHandoff, setTownHandoff] = useState<"enter" | "leave" | null>(null);
+  const handoffTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(handoffTimer.current), []);
 
   const [focus, setFocus] = useState<Target | null>(null);
   const [touch, setTouch] = useState(false);
@@ -187,12 +166,6 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   const onboardingStageHidden = onboardingActive && !onboardingStageIn;
   const [shellBoot, setShellBoot] = useState<ShellBoot>("out");
   const [splashGone, setSplashGone] = useState(false);
-  useEffect(() => {
-    if (!engineReady || !splashGone || onboardingFull) return;
-    setShellBoot((phase) => (phase === "out" ? "in" : phase));
-    const id = window.setTimeout(() => setShellBoot("done"), 1100);
-    return () => window.clearTimeout(id);
-  }, [engineReady, splashGone, onboardingFull]);
 
   const roomActions = useRef<Record<string, PlaceAction>>({});
   const sceneRoomRef = useRef<PlaceRoom | null>(null);
@@ -309,11 +282,19 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   const townHidden = (menu && !onboardingStageHidden) || Boolean(benchOver) || !documentVisible;
   const townHiddenRef = useRef(townHidden);
   townHiddenRef.current = townHidden;
-  const [townRevealed, setTownRevealed] = useState(() => !townHidden);
+  const [townRevealed, setTownRevealed] = useState(false);
+  const beginPending = useRef(false);
 
   useEffect(() => {
-    if (!townHidden && !townRevealed) setTownRevealed(true);
-  }, [townHidden, townRevealed]);
+    if (restoreSettled && !townHidden && !townRevealed) setTownRevealed(true);
+  }, [restoreSettled, townHidden, townRevealed]);
+
+  useEffect(() => {
+    if ((townRevealed && !engineReady) || !restoreSettled || !splashGone || onboardingFull) return;
+    setShellBoot((phase) => (phase === "out" ? "in" : phase));
+    const id = window.setTimeout(() => setShellBoot("done"), 1100);
+    return () => window.clearTimeout(id);
+  }, [engineReady, townRevealed, restoreSettled, splashGone, onboardingFull]);
 
   useEffect(() => {
     showNewArt(art === "new");
@@ -355,7 +336,10 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       touch: isTouch,
       onFocus: setFocus,
       onInteract: open,
-      onStart: () => setStarted(true),
+      onStart: () => {
+        setStarted(true);
+        setImmersive(true);
+      },
       onLeave,
       onExit: (to) => exitRef.current(to),
     });
@@ -381,6 +365,10 @@ export function useWorldEngine(deps: WorldEngineDeps) {
     engine.setTeams(teamGroupsRef.current);
     engine.setTime(timeForRef.current("clock"));
     engineRef.current = engine;
+    if (beginPending.current) {
+      beginPending.current = false;
+      engine.begin();
+    }
     setEngineGen((n) => n + 1);
     return () => {
       handoff.current = { region: world.region, pos: engine.playerPosition() };
@@ -570,19 +558,40 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   const begin = useCallback(() => {
     welcomed();
     setImmersive(true);
-    engineRef.current?.begin();
-    canvasRef.current?.focus();
-  }, [welcomed]);
+    setTownRevealed(true);
+    window.clearTimeout(handoffTimer.current);
+    const go = () => {
+      setTownHandoff(null);
+      if (engineRef.current) engineRef.current.begin();
+      else beginPending.current = true;
+      canvasRef.current?.focus();
+    };
+    if (!windowOpenRef.current || reducedMotion()) return go();
+    setTownHandoff("enter");
+    handoffTimer.current = window.setTimeout(go, HANDOFF_MS);
+  }, [welcomed, windowOpenRef]);
   const enterLoka = useCallback((then?: () => void) => {
     welcomed();
     setEntered(true);
     then?.();
   }, [welcomed]);
   const stopExploring = useCallback(() => {
-    setImmersive(false);
+    window.clearTimeout(handoffTimer.current);
     engineRef.current?.rest();
-    setStarted(false);
-  }, []);
+    const stop = () => {
+      setImmersive(false);
+      setStarted(false);
+    };
+    if (!startedRef.current || windowOpenRef.current || reducedMotion()) {
+      setTownHandoff(null);
+      return stop();
+    }
+    setTownHandoff("leave");
+    handoffTimer.current = window.setTimeout(() => {
+      stop();
+      handoffTimer.current = window.setTimeout(() => setTownHandoff(null), HANDOFF_MS);
+    }, HANDOFF_MS);
+  }, [windowOpenRef]);
 
   const focusAgent = useMemo(() => (focus?.kind === "resident" ? agents.find((a) => a.id === focus.id) ?? null : null), [focus, agents]);
 
@@ -599,8 +608,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       inside,
       immersive,
       setImmersive,
-      pinned,
-      setPinned,
+      townHandoff,
       focus,
       focusAgent,
       setFocus,
@@ -610,6 +618,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       setScene,
       engineGen,
       engineReady,
+      townMounted: townRevealed,
       onboardingDone,
       setOnboardingDone,
       onboardingRevealing,
@@ -643,7 +652,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       entered,
       inside,
       immersive,
-      pinned,
+      townHandoff,
       focus,
       focusAgent,
       touch,
@@ -651,6 +660,7 @@ export function useWorldEngine(deps: WorldEngineDeps) {
       sceneRoom,
       engineGen,
       engineReady,
+      townRevealed,
       onboardingDone,
       onboardingRevealing,
       onboardingStageHidden,

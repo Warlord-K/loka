@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { MotionConfig } from "motion/react";
+import { motion, MotionConfig } from "motion/react";
 import { installRefusalBackoff } from "@/lib/refusals";
 import { installTextScaleKeys } from "@/lib/text-scale";
 import { cn } from "@/lib/utils";
 import type { WorldStartupSnapshot } from "@/lib/world-startup";
 import type { Me } from "./hud";
 import { LiveQuestsProvider } from "./live-quests";
+import { EASE_SMOOTH } from "./motion";
 import { PIXEL } from "./styles";
 import { WorldSplash } from "./world-splash";
 import { stageInset } from "./shell/helpers";
@@ -18,6 +19,13 @@ import { SurfaceHost } from "./shell/surface-host";
 import { useWorldChromeSlice, useWorldDataSlice, useWorldEngineSlice, WorldShellProvider } from "./shell/world-shell-provider";
 
 type Gate = { checked: boolean; me: Me | null };
+
+const TOWN_IN = {
+  opacity: 1,
+  scale: 1,
+  transition: { opacity: { duration: 0.3, ease: EASE_SMOOTH }, scale: { type: "spring", bounce: 0, visualDuration: 0.6 } },
+} as const;
+const TOWN_OUT = { opacity: 0, scale: 1.04, transition: { duration: 0.2, ease: EASE_SMOOTH } } as const;
 
 export default function WorldGame({
   initialMe,
@@ -61,7 +69,7 @@ function LokaGame({
 function LokaShellView() {
   const { me, canRead } = useWorldDataSlice();
   const engine = useWorldEngineSlice();
-  const { stageFull, questIdentity } = useWorldChromeSlice();
+  const { stageFull, townOn, questIdentity } = useWorldChromeSlice();
 
   return (
     <MotionConfig reducedMotion="user">
@@ -72,7 +80,8 @@ function LokaShellView() {
             ref={engine.rootRef}
             style={stageInset(stageFull, canRead)}
             className={cn(
-              "fixed inset-0 overflow-clip bg-[#17361f] text-w-text select-none",
+              "fixed inset-0 overflow-clip text-w-text select-none",
+              "bg-w-paper",
               stageFull
                 ? "z-10 rounded-none"
                 : canRead
@@ -83,12 +92,18 @@ function LokaShellView() {
             {!stageFull && canRead && (
               <div aria-hidden className="pointer-events-none absolute inset-0 z-90 rounded-tl-2xl border-l-2 border-t-2 border-w-line max-lg:rounded-none max-lg:border-t-0 max-md:border-l-0" />
             )}
-            <canvas
-              ref={engine.canvasRef}
-              tabIndex={0}
-              aria-label="Loka, where your agents live and work. Open Chat or the task board to reach everyone without walking."
-              className={cn(PIXEL, "absolute inset-0 h-full w-full touch-none outline-hidden")}
-            />
+            <motion.div
+              initial={false}
+              animate={townOn ? TOWN_IN : TOWN_OUT}
+              className={cn("absolute inset-0", engine.townMounted && "bg-[#17361f]", !townOn && "pointer-events-none")}
+            >
+              <canvas
+                ref={engine.canvasRef}
+                tabIndex={0}
+                aria-label="Loka, where your agents live and work. Open Chat or the task board to reach everyone without walking."
+                className={cn(PIXEL, "absolute inset-0 h-full w-full touch-none outline-hidden")}
+              />
+            </motion.div>
             <ShellStageHud />
             <ShellWelcome />
             <SurfaceHost />

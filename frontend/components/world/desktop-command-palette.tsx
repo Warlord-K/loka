@@ -26,6 +26,7 @@ import { INPUT_TAG_TONE_STYLES, cleanAnchorLabel, resolveInputTag } from "@/lib/
 import { useNeedsInputQuery } from "@/lib/world-queries";
 import { useInputTags } from "./chat-input-anchors";
 import { CATALOG_CATEGORY_LABELS, catalogScore } from "./kit-catalog";
+import { openKitInstall } from "@/lib/kits";
 import { openMessage, plainExcerpt } from "./message-links";
 import { StatusIcon } from "./quest-ui";
 import { CHUNKY, PILL_NEUTRAL } from "./styles";
@@ -502,6 +503,8 @@ export function DesktopCommandPalette({
     { id: "set-before-big-work", label: "Before big work", hint: "", icon: FlowArrow, available: canWrite, run: you("main-agent"), group: "Settings", keywords: "ask clarify unclear just build always show plan" },
     { id: "set-input-tags", label: "Needs-you tags", hint: "", icon: ListChecks, available: canWrite, run: you("main-agent", "world-input-tags"), group: "Settings", keywords: "needs you tags categories anchors decision draft reply action review" },
     { id: "set-rules", label: "Rules", hint: "", icon: Scroll, available: true, run: you("rules", "world-rules"), group: "Settings", keywords: "instructions talking working careful sandbox host permissions" },
+    { id: "set-kits", label: "Shared setups", hint: "", icon: Package, available: canWrite, run: you("kits"), group: "Settings", keywords: "share kit kits setup tools skills equip agent team template install link" },
+    { id: "install-kit", label: "Install shared setup from link", hint: "", icon: DownloadSimple, available: canWrite, run: () => openKitInstall(), group: "Settings", keywords: "install shared setup kit link url file import template" },
     { id: "kit-catalog", label: "Tool and skill catalog", hint: "", icon: Plugs, available: canRead && Boolean(mainAgent ?? agents[0]), run: go({ kind: "catalog", agentId: (mainAgent ?? agents[0])?.id ?? "" }), group: "Settings", keywords: "catalog tools skills mcp servers install linear sentry figma postgres playwright notion github vercel slack" },
     { id: "set-setup", label: "Setup status", hint: "", icon: ListChecks, available: canWrite, run: you("setup"), group: "Settings", keywords: "ready readiness checklist" },
     { id: "set-keys", label: "Keys and environment", hint: "", icon: Key, available: canWrite, run: you("keys", "world-environment"), group: "Settings", keywords: "api provider secrets openai anthropic values command rules shell allow block" },
@@ -1070,6 +1073,21 @@ export function DesktopCommandPalette({
                       detail={[k.kind === "skill" ? "Skill" : "MCP server", k.description].filter(Boolean).join(" · ")}
                       aside={agentName(k.agent_id) ? `${agentName(k.agent_id)}'s tools` : null}
                       onSelect={jump({ kind: "kit", agentId: k.agent_id, id: k.id, itemKind: k.kind })}
+                    />
+                  ))}
+                </HitGroup>
+              )}
+              {(results.shared_kits?.length ?? 0) > 0 && (
+                <HitGroup heading="Shared setups">
+                  {results.shared_kits?.map((k) => (
+                    <HitRow
+                      key={k.id}
+                      value={`hit:shared-kit:${k.id}`}
+                      icon={<Package size={16} weight="duotone" className={cn("shrink-0", k.revoked_at ? "text-w-muted" : "text-w-link")} />}
+                      title={k.title}
+                      detail={[k.kind === "team" ? "Team setup" : "Agent setup", `v${k.version}`, k.revoked_at ? "revoked" : k.summary].filter(Boolean).join(" · ")}
+                      aside={`${k.install_count} ${k.install_count === 1 ? "install" : "installs"}`}
+                      onSelect={k.revoked_at ? () => select(you("kits")) : () => select(openTab(`/kit/${k.token}`))}
                     />
                   ))}
                 </HitGroup>

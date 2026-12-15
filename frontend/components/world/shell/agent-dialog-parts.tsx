@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, CaretRight, Check, Clock, Lightning, Scroll, ShieldCheck, TerminalWindow, User as UserIcon, Warning, X } from "@phosphor-icons/react";
 import type { AgentProgressStep, AgentProgressStore } from "@/lib/agent-chat";
+import { effortOptionsFor } from "@/lib/effort";
 import { declaredAccessories, unknownAccessories } from "@/lib/looks";
 import { cliName, runtimeName } from "@/lib/model-names";
 import { navigationDetails } from "@/lib/navigation-details";
@@ -49,7 +50,7 @@ import { draftsFrom, MilestoneDraftEditor, MilestoneList, milestoneProgress } fr
 import { OmpModelsSection } from "../omp-models";
 import { AssigneeBadge, assigneeName, paceLabel, SelectionBar, StatusIcon, statusLabel, useQuestControls, type QuestViewer } from "../quest-ui";
 import { runCommandFor, useRunCommand } from "../run-command";
-import { CliPicker, ModelPicker, cliModelsFor, useOmpAgentModels } from "../runtime-controls";
+import { CliPicker, ModelPicker, cliModelsFor, useAgentEfforts, useOmpAgentModels } from "../runtime-controls";
 import { Disclose, EmptyState, InfoNote, SettingsGroup } from "../settings-shell";
 import { speech, voiceFor, VOICES } from "../speech";
 import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, FOCUS, INPUT, NAV_GLIDE, NAV_OFF, NAV_ON, NAV_PILL, SIDEBAR } from "../styles";
@@ -445,6 +446,8 @@ export function AgentSettings({ agent, onUpdated }: { agent: WorldAgent; onUpdat
   const baseModel = agent.pending_switch?.model ?? agent.model;
   const [cli, setCli] = useState(baseCli);
   const [model, setModel] = useState(baseModel);
+  const [reasoningEffort, setReasoningEffort] = useState(agent.reasoning_effort ?? "");
+  const [effortDirty, setEffortDirty] = useState(false);
   const [species, setSpecies] = useState(
     typeof agent.look.species === "string" && agent.look.species !== "person" && agent.look.species !== "human" ? agent.look.species : "",
   );
@@ -461,6 +464,12 @@ export function AgentSettings({ agent, onUpdated }: { agent: WorldAgent; onUpdat
   const [saveError, setSaveError] = useState("");
 
   const { models: ompModels, loading: ompLoading } = useOmpAgentModels(agent.id, cli);
+  const { levels: effortLevels, loading: effortLoading } = useAgentEfforts(agent.id, cli, model, backends);
+  const effortOptions = useMemo(
+    () => effortOptionsFor(effortLoading && reasoningEffort ? [...effortLevels, reasoningEffort] : effortLevels),
+    [effortLevels, effortLoading, reasoningEffort],
+  );
+  const effectiveEffort = reasoningEffort && (effortLoading || effortLevels.includes(reasoningEffort)) ? reasoningEffort : "";
 
   useEffect(() => {
     worldApi.backends().then(setBackends).catch(() => {});
@@ -494,12 +503,15 @@ export function AgentSettings({ agent, onUpdated }: { agent: WorldAgent; onUpdat
         ...(handle.trim() !== agent.slug ? { handle: handle.trim() } : {}),
         persona: persona.trim(),
         ...(cli !== baseCli || model.trim() !== baseModel ? { cli, model: model.trim() } : {}),
+        ...(effortDirty ? { reasoning_effort: effectiveEffort || null } : {}),
         look,
         gear: { ...agent.gear, quest: gear.trim() },
         tags,
         expertise: expertise.trim() || undefined,
       });
       setTags(updated.tags);
+      setReasoningEffort(updated.reasoning_effort ?? "");
+      setEffortDirty(false);
       onUpdated(updated);
       setState("saved");
     } catch (error) {
@@ -599,6 +611,26 @@ export function AgentSettings({ agent, onUpdated }: { agent: WorldAgent; onUpdat
         </label>
       </div>
       {cli === "opencode" && !("opencode" in backends) && <p role="alert" className="text-w-xs text-w-danger">{OPENCODE_DISABLED_NOTE}</p>}
+      {effortOptions.length > 0 && (
+        <label className="block">
+          <span className="mb-1.5 block text-w-sm font-medium text-w-text2">Reasoning effort</span>
+          <WSelect
+            ariaLabel="Reasoning effort"
+            className="w-full"
+            value={effectiveEffort}
+            onChange={(next) => {
+              setReasoningEffort(next);
+              setEffortDirty(true);
+              setState("idle");
+            }}
+            options={[
+              { value: "", label: "Default", hint: "Let the CLI choose" },
+              ...effortOptions.map((option) => ({ value: option.value, label: option.label })),
+            ]}
+          />
+          <span className="mt-1 block text-w-xs text-w-muted">Default thinking effort for this agent. You can still override it per message.</span>
+        </label>
+      )}
       <p className="text-w-xs text-w-muted">
         Any model name the CLI accepts works, so new models need no update here.
         {switching ? " Changing the CLI moves them to a new mind; their old one writes a handoff so they keep their memory." : ""}
@@ -732,13 +764,13 @@ export function AgentSettingsPanel({
             );
           })}
         </nav>
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 @lg:px-6 @lg:py-5">
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable] px-4 py-4 @lg:px-6 @lg:py-5">
           <div key={settingsSection} className="mx-auto max-w-2xl animate-[fade-in_160ms_ease-out] pb-4 motion-reduce:animate-none @4xl/agent-settings:max-w-4xl">
             {settingsSection === "profile" && (
               <SettingsGroup title="Profile" description="Name, look, voice and the model it thinks with.">
                 <div className="space-y-4">
                   <MainAgentRow agent={agent} isMain={isMain} canMakeMain={!!meId && agent.owner_user_id === meId} onMakeMain={onMakeMain} />
-                  <AgentSettings key={`${agent.cli}:${agent.model}:${agent.pending_switch ? `${agent.pending_switch.cli}:${agent.pending_switch.model}` : ""}:${(agent.tags ?? []).join(",")}`} agent={agent} onUpdated={onAgentUpdated} />
+                  <AgentSettings key={`${agent.cli}:${agent.model}:${agent.reasoning_effort ?? ""}:${agent.pending_switch ? `${agent.pending_switch.cli}:${agent.pending_switch.model}` : ""}:${(agent.tags ?? []).join(",")}`} agent={agent} onUpdated={onAgentUpdated} />
                 </div>
               </SettingsGroup>
             )}

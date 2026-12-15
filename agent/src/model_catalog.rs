@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+use loka_shared::effort::{Effort, EffortCatalog};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -16,15 +17,37 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(45);
 pub struct ModelOption {
     pub id: String,
     pub label: String,
+    pub efforts: Option<Vec<Effort>>,
+    pub aliases: Vec<String>,
 }
 
-fn cache() -> &'static Mutex<Map<String, Value>> {
-    static CACHE: OnceLock<Mutex<Map<String, Value>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Map::new()))
+impl ModelOption {
+    pub fn named(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { id: id.into(), label: label.into(), efforts: None, aliases: Vec::new() }
+    }
 }
+
+static CACHE: LazyLock<Mutex<Map<String, Value>>> = LazyLock::new(|| Mutex::new(Map::new()));
+static EFFORTS: LazyLock<Mutex<EffortCatalog>> = LazyLock::new(|| Mutex::new(EffortCatalog::default()));
 
 pub fn snapshot() -> Value {
-    Value::Object(cache().lock().unwrap().clone())
+    Value::Object(CACHE.lock().unwrap().clone())
+}
+
+pub fn efforts_snapshot() -> Value {
+    EFFORTS.lock().unwrap().to_value()
+}
+
+fn record_efforts(catalog: &mut EffortCatalog, backend: &str, models: &[ModelOption]) {
+    catalog.clear_cli(backend);
+    for model in models {
+        if let Some(levels) = &model.efforts {
+            catalog.insert(backend, &model.id, levels);
+            for alias in &model.aliases {
+                catalog.insert_missing(backend, alias, levels);
+            }
+        }
+    }
 }
 
 pub fn spawn_refresh() {
@@ -38,6 +61,7 @@ pub fn spawn_refresh() {
 
 async fn refresh() {
     let mut found = Map::new();
+    let mut found_efforts: Vec<(&'static str, Vec<ModelOption>)> = Vec::new();
     let mut candidates: Vec<&'static str> = crate::cli::registry()
         .all()
         .iter()
@@ -47,13 +71,15 @@ async fn refresh() {
     if command_exists("grok") {
         candidates.push("grok");
     }
+    let active: HashSet<&'static str> = candidates.iter().copied().collect();
     for backend in candidates {
         match tokio::time::timeout(DISCOVERY_TIMEOUT, discover(backend)).await {
             Ok(Ok(models)) if !models.is_empty() => {
                 found.insert(
                     backend.to_string(),
-                    Value::Array(models.into_iter().map(|m| json!([m.id, m.label])).collect()),
+                    Value::Array(models.iter().map(|m| json!([m.id, m.label])).collect()),
                 );
+                found_efforts.push((backend, models));
             }
             Ok(Ok(_)) => debug!(backend, "CLI reported no models"),
             Ok(Err(error)) => warn!(
@@ -64,12 +90,23 @@ async fn refresh() {
             Err(_) => debug!(backend, "Model discovery timed out"),
         }
     }
-    let mut current = cache().lock().unwrap();
-    for (backend, models) in found {
-        if current.get(&backend) != Some(&models) {
-            info!(backend = %backend, count = models.as_array().map_or(0, Vec::len), "Discovered CLI models");
+    {
+        let mut current = CACHE.lock().unwrap();
+        for (backend, models) in found {
+            if current.get(&backend) != Some(&models) {
+                info!(backend = %backend, count = models.as_array().map_or(0, Vec::len), "Discovered CLI models");
+            }
+            current.insert(backend, models);
         }
-        current.insert(backend, models);
+    }
+    let mut efforts = EFFORTS.lock().unwrap();
+    for backend in crate::cli::registry().all().iter().map(|adapter| adapter.name()) {
+        if !active.contains(backend) {
+            efforts.clear_cli(backend);
+        }
+    }
+    for (backend, models) in found_efforts {
+        record_efforts(&mut efforts, backend, &models);
     }
 }
 
@@ -129,6 +166,14 @@ pub(crate) async fn converse(mut cmd: Command, requests: &[Value], done: impl Fn
     Err(anyhow!("CLI exited with {status} before reporting models: {}", stderr.lock().unwrap().trim()))
 }
 
+fn claude_efforts(model: &Value) -> Option<Vec<Effort>> {
+    if model.get("supportsEffort").and_then(Value::as_bool) == Some(false) {
+        return Some(Vec::new());
+    }
+    let levels = model.get("supportedEffortLevels").and_then(Value::as_array)?;
+    Some(Effort::parse_all(levels.iter().filter_map(Value::as_str)))
+}
+
 pub(crate) fn parse_claude(response: &Value) -> Vec<ModelOption> {
     response
         .pointer("/response/response/models")
@@ -137,12 +182,32 @@ pub(crate) fn parse_claude(response: &Value) -> Vec<ModelOption> {
         .flatten()
         .filter_map(|m| {
             let id = m.get("value")?.as_str()?;
-            (id != "default").then(|| ModelOption {
+            if id == "default" {
+                return None;
+            }
+            let mut aliases = Vec::new();
+            if let Some(resolved) = m.get("resolvedModel").and_then(Value::as_str) {
+                if resolved != id {
+                    aliases.push(resolved.to_string());
+                }
+            }
+            Some(ModelOption {
                 id: id.to_string(),
                 label: m.get("displayName").and_then(Value::as_str).unwrap_or(id).to_string(),
+                efforts: claude_efforts(m),
+                aliases,
             })
         })
         .collect()
+}
+
+fn codex_efforts(model: &Value) -> Option<Vec<Effort>> {
+    let levels = model.get("supportedReasoningEfforts").and_then(Value::as_array)?;
+    Some(Effort::parse_all(
+        levels
+            .iter()
+            .filter_map(|entry| entry.get("reasoningEffort").and_then(Value::as_str)),
+    ))
 }
 
 pub(crate) fn parse_codex(response: &Value) -> Vec<ModelOption> {
@@ -157,6 +222,8 @@ pub(crate) fn parse_codex(response: &Value) -> Vec<ModelOption> {
             Some(ModelOption {
                 id: id.to_string(),
                 label: m.get("displayName").and_then(Value::as_str).unwrap_or(id).to_string(),
+                efforts: codex_efforts(m),
+                aliases: Vec::new(),
             })
         })
         .collect()
@@ -168,6 +235,18 @@ fn configured_providers(models_yml: Option<&str>) -> HashSet<String> {
         .and_then(|config| config.get("providers").and_then(serde_yaml::Value::as_mapping).cloned())
         .map(|providers| providers.keys().filter_map(|k| k.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
+}
+
+fn omp_efforts(model: &Value) -> Option<Vec<Effort>> {
+    if model.get("reasoning").and_then(Value::as_bool) == Some(false) {
+        return Some(Vec::new());
+    }
+    let thinking = model.get("thinking")?;
+    if thinking.is_null() {
+        return (model.get("reasoning").and_then(Value::as_bool) == Some(false)).then(Vec::new);
+    }
+    let levels = thinking.get("efforts").and_then(Value::as_array)?;
+    Some(Effort::parse_all(levels.iter().filter_map(Value::as_str)))
 }
 
 pub(crate) fn parse_omp(listing: &Value, models_yml: Option<&str>) -> Vec<ModelOption> {
@@ -184,9 +263,17 @@ pub(crate) fn parse_omp(listing: &Value, models_yml: Option<&str>) -> Vec<ModelO
         })
         .filter_map(|m| {
             let id = m.get("selector")?.as_str()?;
+            let mut aliases = Vec::new();
+            if let Some(short) = m.get("id").and_then(Value::as_str) {
+                if short != id {
+                    aliases.push(short.to_string());
+                }
+            }
             Some(ModelOption {
                 id: id.to_string(),
                 label: m.get("name").and_then(Value::as_str).unwrap_or(id).to_string(),
+                efforts: omp_efforts(m),
+                aliases,
             })
         })
         .collect()
@@ -198,7 +285,7 @@ pub(crate) fn parse_cursor(text: &str) -> Vec<ModelOption> {
         .filter_map(|line| line.trim().split_once(" - "))
         .map(|(id, label)| (id.trim(), label.trim().trim_end_matches("(current)").trim_end_matches("(default)").trim()))
         .filter(|(id, _)| !id.is_empty() && !id.contains(' ') && *id != "auto" && seen.insert(id.to_string()))
-        .map(|(id, label)| ModelOption { id: id.to_string(), label: label.to_string() })
+        .map(|(id, label)| ModelOption::named(id, label))
         .collect()
 }
 
@@ -215,7 +302,7 @@ pub(crate) fn parse_lines(text: &str, keep: impl Fn(&str) -> bool) -> Vec<ModelO
     text.lines()
         .filter_map(|line| line.trim().trim_start_matches("* ").split_whitespace().next())
         .filter(|id| keep(id) && seen.insert(id.to_string()))
-        .map(|id| ModelOption { id: id.to_string(), label: id.to_string() })
+        .map(|id| ModelOption::named(id, id))
         .collect()
 }
 
@@ -242,7 +329,7 @@ mod tests {
         ]}});
         assert_eq!(
             parse_codex(&response),
-            [ModelOption { id: "gpt-6.1-sol".into(), label: "GPT-6.1-Sol".into() }]
+            [ModelOption::named("gpt-6.1-sol", "GPT-6.1-Sol")]
         );
     }
 
@@ -264,8 +351,8 @@ mod tests {
         let text = "Available models\n\nauto - Auto (default)\ncomposer-2.5 - Composer 2.5 (current)\ngpt-5.2 - GPT-5.2\nTip: use --model\n";
         let models = parse_cursor(text);
         assert_eq!(models, vec![
-            ModelOption { id: "composer-2.5".into(), label: "Composer 2.5".into() },
-            ModelOption { id: "gpt-5.2".into(), label: "GPT-5.2".into() },
+            ModelOption::named("composer-2.5", "Composer 2.5"),
+            ModelOption::named("gpt-5.2", "GPT-5.2"),
         ]);
     }
 
@@ -277,6 +364,50 @@ mod tests {
         assert_eq!(ids, ["grok-build", "grok-4"]);
         let opencode = "openrouter/moonshotai/kimi-k2.6\nanthropic/claude-sonnet-5\nnot a model\n";
         assert_eq!(parse_lines(opencode, |l| l.contains('/')).len(), 2);
+    }
+
+    #[test]
+    fn parses_per_model_efforts_across_claude_codex_and_omp() {
+        let claude = json!({"response": {"response": {"models": [
+            {"value": "opus", "resolvedModel": "claude-opus-4-7", "displayName": "Opus", "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high", "max"]},
+            {"value": "haiku", "displayName": "Haiku", "supportsEffort": false},
+            {"value": "old", "displayName": "Old"}
+        ]}}});
+        let claude_models = parse_claude(&claude);
+        assert_eq!(claude_models[0].efforts, Some(vec![Effort::Low, Effort::Medium, Effort::High, Effort::Max]));
+        assert_eq!(claude_models[0].aliases, vec!["claude-opus-4-7"]);
+        assert_eq!(claude_models[1].efforts, Some(Vec::new()));
+        assert_eq!(claude_models[2].efforts, None);
+
+        let codex = json!({"result": {"data": [
+            {"id": "gpt-5.4", "displayName": "GPT-5.4", "supportedReasoningEfforts": [
+                {"reasoningEffort": "none"},
+                {"reasoningEffort": "low"},
+                {"reasoningEffort": "xhigh"}
+            ]},
+            {"id": "gpt-plain", "displayName": "Plain", "supportedReasoningEfforts": []}
+        ]}});
+        let codex_models = parse_codex(&codex);
+        assert_eq!(codex_models[0].efforts, Some(vec![Effort::Low, Effort::XHigh]));
+        assert_eq!(codex_models[1].efforts, Some(Vec::new()));
+
+        let omp = json!({"models": [
+            {"provider": "fal", "id": "glm-5.3", "selector": "fal/glm-5.3", "reasoning": true, "thinking": {"efforts": ["low", "high", "max"]}},
+            {"provider": "fal", "id": "plain", "selector": "fal/plain", "reasoning": false, "thinking": null},
+            {"provider": "fal", "id": "legacy", "selector": "fal/legacy", "reasoning": true}
+        ]});
+        let omp_models = parse_omp(&omp, None);
+        assert_eq!(omp_models[0].efforts, Some(vec![Effort::Low, Effort::High, Effort::Max]));
+        assert_eq!(omp_models[0].aliases, vec!["glm-5.3"]);
+        assert_eq!(omp_models[1].efforts, Some(Vec::new()));
+        assert_eq!(omp_models[2].efforts, None);
+
+        let mut catalog = EffortCatalog::default();
+        record_efforts(&mut catalog, "claude", &claude_models);
+        assert_eq!(catalog.get("claude", "claude-opus-4-7"), Some(vec![Effort::Low, Effort::Medium, Effort::High, Effort::Max]));
+        record_efforts(&mut catalog, "claude", &claude_models[1..]);
+        assert_eq!(catalog.get("claude", "claude-opus-4-7"), None);
+        assert_eq!(catalog.get("claude", "haiku"), Some(Vec::new()));
     }
 
     #[tokio::test]

@@ -93,7 +93,6 @@ export const OPEN_ACTIONS: Record<string, OpenAction> = {
 };
 
 export const QUOTE_KEEP_MS = 10 * 60_000;
-export const IMMERSIVE_KEY = "world.immersive";
 export const NOOP = () => {};
 export const NO_TERMINAL_SUMMARIES: TerminalSummary[] = [];
 export const noTerminalSummaries = () => NO_TERMINAL_SUMMARIES;

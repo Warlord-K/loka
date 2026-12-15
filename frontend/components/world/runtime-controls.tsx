@@ -5,6 +5,7 @@ import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/r
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowCounterClockwise, ArrowRight, Brain, CaretDown, Check, Desktop, Lightning, Plug, Terminal, Warning } from "@phosphor-icons/react";
+import { effortLabel, effortOptionsFor, effortShortLabel, effortsForModel } from "@/lib/effort";
 import { takeEscape } from "@/lib/escape";
 import { cliName, modelName, runtimeName } from "@/lib/model-names";
 import { qk } from "@/lib/query-keys";
@@ -22,32 +23,32 @@ import { CHUNKY, FOCUS, MENU, PILL_NEUTRAL, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF }
 const EMPTY_BACKENDS: Record<string, BackendModels> = {};
 
 export const CLI_EFFORTS: Record<string, readonly { value: string; label: string; short: string }[]> = {
-  claude: [
-    { value: "low", label: "Low", short: "Low" },
-    { value: "medium", label: "Medium", short: "Med" },
-    { value: "high", label: "High", short: "High" },
-    { value: "xhigh", label: "Extra high", short: "XHigh" },
-    { value: "max", label: "Max", short: "Max" },
-  ],
-  codex: [
-    { value: "minimal", label: "Minimal", short: "Min" },
-    { value: "low", label: "Low", short: "Low" },
-    { value: "medium", label: "Medium", short: "Med" },
-    { value: "high", label: "High", short: "High" },
-    { value: "xhigh", label: "Extra high", short: "XHigh" },
-  ],
-  cursor: [
-    { value: "low", label: "Low", short: "Low" },
-    { value: "medium", label: "Medium", short: "Med" },
-    { value: "high", label: "High", short: "High" },
-  ],
-  omp: [
-    { value: "low", label: "Low", short: "Low" },
-    { value: "medium", label: "Medium", short: "Med" },
-    { value: "high", label: "High", short: "High" },
-    { value: "xhigh", label: "Extra high", short: "XHigh" },
-  ],
+  claude: effortOptionsFor(["low", "medium", "high", "xhigh", "max"]),
+  codex: effortOptionsFor(["minimal", "low", "medium", "high", "xhigh"]),
+  omp: effortOptionsFor(["minimal", "low", "medium", "high", "xhigh"]),
 };
+
+export function useAgentEfforts(
+  agentId: string | null | undefined,
+  cli: string,
+  model: string | null | undefined,
+  backends: Record<string, BackendModels> = EMPTY_BACKENDS,
+) {
+  const trimmedModel = (model ?? "").trim();
+  const supportedCli = cli !== "cursor" && cli !== "opencode";
+  const query = useQuery({
+    queryKey: qk.agent.efforts(agentId ?? "", cli, trimmedModel),
+    queryFn: () => worldApi.agentEfforts(agentId!, { cli, model: trimmedModel || undefined }),
+    enabled: Boolean(agentId && cli && supportedCli),
+    staleTime: 60_000,
+  });
+  const fallback = effortsForModel(cli, trimmedModel, backends);
+  const levels = !supportedCli ? [] : (query.data?.levels ?? fallback);
+  return {
+    levels,
+    loading: supportedCli && Boolean(agentId) && query.isPending,
+  };
+}
 
 export function useBackendCatalog() {
   const query = useQuery({
@@ -645,36 +646,45 @@ function EffortRail({ value, onChange, options }: { value: string; onChange: (va
 
 export function EffortControl({
   cli,
+  levels: explicitLevels,
+  defaultEffort,
+  defaultLabel = "Auto",
   value,
   onChange,
   compact = false,
   className,
 }: {
   cli: string;
+  levels?: readonly string[];
+  defaultEffort?: string | null;
+  defaultLabel?: string;
   value: string;
   onChange: (value: string) => void;
   compact?: boolean;
   className?: string;
 }) {
-  const levels = CLI_EFFORTS[cli];
-  if (!levels) return null;
-  const selectOptions = [{ value: "", label: "Auto" }, ...levels.map((l) => ({ value: l.value, label: l.label }))];
-  const segmentOptions = [{ value: "", label: "Auto" }, ...levels.map((l) => ({ value: l.value, label: l.short }))];
-
+  const levels = explicitLevels ? effortOptionsFor(explicitLevels) : CLI_EFFORTS[cli];
+  if (!levels || levels.length === 0) return null;
+  const activeDefault = defaultEffort && levels.some((l) => l.value === defaultEffort) ? defaultEffort : null;
+  const autoSelectLabel = activeDefault ? `Default (${effortLabel(activeDefault)})` : defaultLabel;
+  const autoSegmentLabel = activeDefault ? `Default (${effortShortLabel(activeDefault)})` : defaultLabel;
+  const effectiveValue = value && levels.some((l) => l.value === value) ? value : "";
+  const selectOptions = [{ value: "", label: autoSelectLabel }, ...levels.map((l) => ({ value: l.value, label: l.label }))];
+  const segmentOptions = [{ value: "", label: autoSegmentLabel }, ...levels.map((l) => ({ value: l.value, label: l.short }))];
   if (compact) {
     return (
       <span className={cn("flex shrink-0", className)}>
-        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap touch:h-9" value={value} onChange={onChange} options={selectOptions} />
+        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap touch:h-9" value={effectiveValue} onChange={onChange} options={selectOptions} />
       </span>
     );
   }
   return (
     <div className={cn("flex shrink-0 items-center", className)}>
       <div className="flex @xl/composer:hidden">
-        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap touch:h-9" value={value} onChange={onChange} options={selectOptions} />
+        <WSelect size="sm" icon={<Brain size={13} weight="bold" />} ariaLabel="Reasoning effort" className="w-auto max-w-44 whitespace-nowrap touch:h-9" value={effectiveValue} onChange={onChange} options={selectOptions} />
       </div>
       <div className="hidden items-center @xl/composer:flex">
-        <EffortRail value={value} onChange={onChange} options={segmentOptions.map((option, index) => ({ ...option, full: selectOptions[index].label }))} />
+        <EffortRail value={effectiveValue} onChange={onChange} options={segmentOptions.map((option, index) => ({ ...option, full: selectOptions[index].label }))} />
       </div>
     </div>
   );

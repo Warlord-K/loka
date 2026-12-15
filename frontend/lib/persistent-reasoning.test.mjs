@@ -10,6 +10,7 @@ import {
   persistentSummaryText,
   rollbackOptimisticReasoning,
 } from "./persistent-reasoning.ts";
+import { defaultEffortsFor, effortLabel, effortOptionsFor, effortsForModel } from "./effort.ts";
 
 const now = Date.parse("2026-12-12T12:00:00.000Z");
 const ledger = {
@@ -121,4 +122,37 @@ test("classifyAttemptCheckpoints marks best, head, handoffs, and faded supersede
   assert.equal(nodes[2].isHead, true);
   assert.equal(nodes[2].handoff, true);
   assert.equal(nodes[2].hasNext, false);
+});
+
+test("effortsForModel uses runner-reported model levels and falls back cleanly", () => {
+  const backends = {
+    claude: {
+      models: ["opus", "haiku", "sonnet"],
+      default_model: "sonnet",
+      efforts: { opus: ["low", "medium", "high"], haiku: [] },
+    },
+    codex: {
+      models: ["gpt-5.4"],
+      default_model: "gpt-5.4",
+      efforts: { "gpt-5.4": ["low", "xhigh"] },
+    },
+    omp: {
+      models: ["google-vertex/gemini-4-neon", "fal/plain"],
+      default_model: "google-vertex/gemini-4-neon",
+      efforts: { "fal/plain": [] },
+    },
+  };
+  assert.deepEqual(effortsForModel("claude", "opus", backends), ["low", "medium", "high"]);
+  assert.deepEqual(effortsForModel("claude", "haiku", backends), []);
+  assert.deepEqual(effortsForModel("claude", "sonnet", backends), ["low", "medium", "high", "xhigh", "max"]);
+  assert.deepEqual(effortsForModel("codex", "gpt-5.4", backends), ["low", "xhigh"]);
+  assert.deepEqual(effortsForModel("omp", "fal/plain", backends), []);
+  assert.deepEqual(effortsForModel("omp", "google-vertex/gemini-4-neon", backends), ["low", "medium", "high"]);
+  assert.deepEqual(effortsForModel("omp", "google-vertex/gemini-3-flash", backends), ["minimal", "low", "medium", "high"]);
+  assert.deepEqual(effortsForModel("cursor", "auto", backends), []);
+  assert.deepEqual(effortsForModel("opencode", "x/y", backends), []);
+  assert.deepEqual(defaultEffortsFor("cursor", "auto"), []);
+  assert.equal(effortLabel("xhigh"), "Extra high");
+  assert.equal(effortLabel(null), "Default");
+  assert.deepEqual(effortOptionsFor(["max", "low", "bogus"]).map((o) => o.value), ["low", "max"]);
 });

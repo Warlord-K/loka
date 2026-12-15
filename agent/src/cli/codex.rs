@@ -90,6 +90,10 @@ impl CliRuntimeAdapter for CodexAdapter {
                 v.get("id").and_then(Value::as_i64) == Some(2)
             })
             .await?;
+            anyhow::ensure!(
+                response.pointer("/result/data").is_some_and(Value::is_array),
+                "Codex returned no model list"
+            );
             Ok(crate::model_catalog::parse_codex(&response))
         })
     }

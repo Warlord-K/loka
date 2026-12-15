@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartExt};
+use tauri_plugin_deep_link::DeepLinkExt;
 use url::Url;
 use uuid::Uuid;
 
@@ -152,6 +153,7 @@ pub fn run() {
                 .macos_launcher(MacosLauncher::LaunchAgent)
                 .build(),
         )
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -248,6 +250,7 @@ pub fn run() {
             keep_awake();
             build_window(app)?;
             build_menu(app)?;
+            register_deep_links(app);
             crate::updates::spawn(app.handle());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -377,7 +380,12 @@ async fn boot(app: &AppHandle) {
     match result {
         Ok(()) => {
             stack.ready();
-            if let (Some(window), Ok(target)) = (app.get_webview_window("main"), Url::parse(&stack.login_url("/world"))) {
+            let next = match pending_kit().lock().ok().and_then(|mut kit| kit.take()) {
+                Some(kit) => format!("/world?kit={}", url::form_urlencoded::byte_serialize(kit.as_bytes()).collect::<String>()),
+                None => "/world".to_string(),
+            };
+            let next = url::form_urlencoded::byte_serialize(next.as_bytes()).collect::<String>();
+            if let (Some(window), Ok(target)) = (app.get_webview_window("main"), Url::parse(&stack.login_url(&next))) {
                 let _ = window.navigate(target);
             }
         }
@@ -1427,6 +1435,102 @@ pub(crate) fn require_trusted(window: &WebviewWindow) -> Result<(), String> {
 
 pub(crate) fn workspaces_root(window: &WebviewWindow) -> Result<PathBuf, String> {
     Ok(window.state::<NativeState>().root.join("runner").join("workspaces"))
+}
+
+fn pending_kit() -> &'static Mutex<Option<String>> {
+    static PENDING: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+fn register_deep_links(app: &tauri::App) {
+    let handle = app.handle().clone();
+    if let Ok(Some(urls)) = app.deep_link().get_current() {
+        for url in urls {
+            let _ = open_kit_link(&handle, &url);
+        }
+    }
+    app.deep_link().on_open_url(move |event| {
+        for url in event.urls() {
+            let _ = open_kit_link(&handle, &url);
+        }
+    });
+}
+
+fn valid_kit_token(token: &str) -> bool {
+    (32..=64).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => {
+            let lower = domain.to_ascii_lowercase();
+            lower == "localhost" || lower.ends_with(".localhost")
+        }
+        None => false,
+    }
+}
+
+fn kit_deep_link(url: &Url) -> Option<String> {
+    if !matches!(url.scheme(), "loka" | "lokapro" | "karnaworld") || url.host_str() != Some("kit") {
+        return None;
+    }
+    let token = url.path().trim_matches('/');
+    if !valid_kit_token(token) {
+        return None;
+    }
+    let source = url
+        .query_pairs()
+        .find(|(k, _)| k == "url")
+        .map(|(_, v)| v.into_owned());
+    let Some(raw_source) = source else {
+        return Some(token.to_string());
+    };
+    let parsed = Url::parse(raw_source.trim()).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let scheme = parsed.scheme();
+    if scheme != "https" && !(scheme == "http" && is_loopback_host(&parsed)) {
+        return None;
+    }
+    let segs: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        ["kit", src_token] | ["api", "kits", src_token] if *src_token == token => {}
+        _ => return None,
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let formatted_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    let origin = match parsed.port() {
+        Some(port) => format!("{scheme}://{formatted_host}:{port}"),
+        None => format!("{scheme}://{formatted_host}"),
+    };
+    Some(format!("{origin}/kit/{token}"))
+}
+
+fn open_kit_link(app: &AppHandle, url: &Url) -> Result<(), String> {
+    let kit = kit_deep_link(url).ok_or_else(|| "Ignored an invalid setup link.".to_string())?;
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Loka window is unavailable.".to_string())?;
+    let current = window.url().map_err(display_error)?;
+    if trusted_world_url(&current) && current.path().starts_with("/world") {
+        let encoded = serde_json::to_string(&kit).map_err(display_error)?;
+        window
+            .eval(format!(
+                "window.dispatchEvent(new CustomEvent('world:open-kit',{{detail:{{kit:{encoded}}}}}))"
+            ))
+            .map_err(display_error)?;
+    } else {
+        *pending_kit().lock().map_err(display_error)? = Some(kit);
+    }
+    show_main(app);
+    Ok(())
 }
 
 fn show_main(app: &AppHandle) {

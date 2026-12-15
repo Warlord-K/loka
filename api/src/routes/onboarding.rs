@@ -445,7 +445,40 @@ async fn connected_tools(state: &AppState, user: Uuid) -> Vec<String> {
         .unwrap_or_default()
 }
 
-async fn write_welcome(state: &AppState, user: Uuid, agent: &WorldAgent) {
+#[derive(Serialize)]
+pub struct Welcome {
+    id: Option<Uuid>,
+}
+
+pub async fn welcome(
+    State(state): State<AppState>,
+    Extension(user): Extension<UserId>,
+    Extension(role): Extension<Role>,
+) -> Result<Json<Welcome>, StatusCode> {
+    let none = Json(Welcome { id: None });
+    let Some(org) = crate::access::viewer_for(&state, user.0).await?.org else {
+        return Ok(none);
+    };
+    let filter = loka_shared::reports::ReportFilter {
+        tag: Some(ob::WELCOME_TAG.to_string()),
+        kind: Some("doc".to_string()),
+        limit: Some(5),
+        ..Default::default()
+    };
+    let found = state.world.list_reports(user.0, org, &filter).await.map_err(internal)?;
+    if let Some(page) = found.into_iter().find(|r| r.owner_user_id == user.0 && r.tags.iter().any(|t| t == ob::WELCOME_TAG)) {
+        return Ok(Json(Welcome { id: Some(page.id) }));
+    }
+    if role < Role::Write {
+        return Ok(none);
+    }
+    let Some(agent) = state.world.main_agent_for(user.0).await.map_err(internal)? else {
+        return Ok(none);
+    };
+    Ok(Json(Welcome { id: write_welcome(&state, user.0, &agent).await }))
+}
+
+async fn write_welcome(state: &AppState, user: Uuid, agent: &WorldAgent) -> Option<Uuid> {
     let page = loka_shared::reports::NewReport {
         owner_user_id: user,
         by: loka_shared::reports::ReportActor::Agent(agent.id),
@@ -457,8 +490,12 @@ async fn write_welcome(state: &AppState, user: Uuid, agent: &WorldAgent) {
         pinned: true,
         task_id: None,
     };
-    if let Err(err) = state.world.create_report(page).await {
-        tracing::warn!(error = %err, "could not write the welcome page");
+    match state.world.create_report(page).await {
+        Ok(report) => Some(report.id),
+        Err(err) => {
+            tracing::warn!(error = %err, "could not write the welcome page");
+            None
+        }
     }
 }
 

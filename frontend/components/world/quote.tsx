@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
-import { Quotes, X } from "@phosphor-icons/react";
+import { Check, Copy, Quotes, X } from "@phosphor-icons/react";
+import { useCopy } from "@/lib/copy";
 import { cn } from "@/lib/utils";
 import { CHUNKY } from "./styles";
 
@@ -146,23 +147,36 @@ export function QuoteSelection() {
     setSpot(null);
   };
 
-  return <QuoteButton spot={spot} onQuote={quote} />;
+  return <QuoteButton spot={spot} onQuote={quote} copyText={() => window.getSelection()?.toString().trim() || picked.current?.range.toString().trim() || ""} />;
 }
 
-export function QuoteButton({ spot, onQuote }: { spot: { x: number; y: number } | null; onQuote: () => void }) {
+export function QuoteButton({ spot, onQuote, copyText }: { spot: { x: number; y: number } | null; onQuote: () => void; copyText?: () => string }) {
+  const [copied, copy] = useCopy(1200);
   if (!spot || typeof document === "undefined") return null;
+  const half = "flex h-7 items-center gap-1.5 px-2.5 text-w-sm font-semibold text-w-strong outline-hidden transition-colors duration-100 hover:bg-w-sand focus-visible:bg-w-sand";
   return createPortal(
     <div style={{ left: spot.x, top: spot.y }} className="fixed z-1000 -translate-x-1/2 -translate-y-full">
-      <button
-        type="button"
-        onPointerDown={(e) => e.preventDefault()}
-        onClick={onQuote}
-        className={cn(CHUNKY, "flex items-center gap-1.5 bg-w-card px-2.5 py-1 text-w-sm font-semibold text-w-strong motion-safe:animate-w-rise")}
-        title="Quote this in your reply"
-      >
-        <Quotes size={14} weight="bold" />
-        Quote
-      </button>
+      <div className={cn(CHUNKY, "flex items-stretch overflow-hidden bg-w-card motion-safe:animate-w-rise")}>
+        <button type="button" onPointerDown={(e) => e.preventDefault()} onClick={onQuote} className={half} title="Quote this in your reply">
+          <Quotes size={14} weight="bold" />
+          Quote
+        </button>
+        {copyText && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const text = copyText();
+              if (text) void copy(text);
+            }}
+            className={cn(half, "border-l border-w-line2 px-2", copied && "text-w-ok hover:bg-transparent")}
+            aria-label={copied ? "Copied" : "Copy"}
+            title={copied ? "Copied" : "Copy"}
+          >
+            {copied ? <Check size={14} weight="bold" className="motion-safe:animate-w-pop" /> : <Copy size={14} weight="bold" />}
+          </button>
+        )}
+      </div>
     </div>,
     document.body,
   );

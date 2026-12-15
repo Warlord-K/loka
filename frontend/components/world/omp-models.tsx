@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { qk } from "@/lib/query-keys";
 import { Cpu, Key, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
@@ -166,6 +168,7 @@ export function EquipSecretsDialog({
 }
 
 export function OmpModelsSection({ agent, canChange }: { agent: WorldAgent; canChange: boolean }) {
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<OmpConfig | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -200,6 +203,7 @@ export function OmpModelsSection({ agent, canChange }: { agent: WorldAgent; canC
       const next = await worldApi.saveOmpConfig(agent.id, text);
       setStatus(next);
       setText(next.config ?? "");
+      void queryClient.invalidateQueries({ queryKey: qk.agent.effortsAll(agent.id) });
       if (pendingNames(next).length) setAsking(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save that config.");
@@ -214,6 +218,7 @@ export function OmpModelsSection({ agent, canChange }: { agent: WorldAgent; canC
     try {
       await worldApi.deleteOmpConfig(agent.id);
       load();
+      void queryClient.invalidateQueries({ queryKey: qk.agent.effortsAll(agent.id) });
     } catch {
       setError("Could not remove the config.");
     } finally {

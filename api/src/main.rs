@@ -172,6 +172,7 @@ async fn main() -> anyhow::Result<()> {
                 .patch(routes::world::update_agent)
                 .delete(routes::world::delete_agent),
         )
+        .route("/world/agents/{id}/efforts", get(routes::world::agent_efforts))
         .route("/world/agents/{id}/tidy", post(routes::world::tidy_agent))
         .route("/world/agents/{id}/reset-context", post(routes::world::reset_context))
         .route("/world/agents/{id}/context", get(routes::world::agent_context).patch(routes::world::update_context))
@@ -221,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/world/assistant", post(routes::world::ensure_assistant))
         .route("/world/onboarding", post(routes::onboarding::start))
+        .route("/world/welcome", post(routes::onboarding::welcome))
         .route("/world/agents/{id}/asides", post(routes::world::ask_aside))
         .route("/world/agents/{id}/quick", post(routes::quick::start))
         .route("/world/quick", get(routes::quick::list))
@@ -489,6 +491,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/world/todos/{id}", get(routes::todos::get).patch(routes::todos::update))
         .route("/world/todos/{id}/decide", post(routes::todos::decide))
         .route("/world/todos/{id}/proposals", delete(routes::todos::clear_proposals))
+        .route("/world/kits", get(routes::kits::list).post(routes::kits::publish))
+        .route("/world/kits/preview", post(routes::kits::preview_ref))
+        .route(
+            "/world/kits/install",
+            post(routes::kits::install_ref).layer(axum::extract::DefaultBodyLimit::max(loka_shared::kits::MAX_REMOTE_KIT_BYTES)),
+        )
+        .route("/world/kits/{id}", put(routes::kits::republish).delete(routes::kits::revoke))
+        .route("/world/kits/{token}/install", post(routes::kits::install))
         .route("/world/events", get(routes::world::list_events))
         .route("/world/stream", get(routes::world::stream))
         .layer(middleware::from_fn_with_state(state.clone(), access::agent_guard))
@@ -550,6 +560,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .merge(mcp_api)
         .route("/api/pages/{token}", get(routes::pages::link))
+        .route("/api/kits/{token}", get(routes::kits::public_preview))
         .route("/api/page-frame/link/{token}", get(routes::pages::link_frame))
         .route("/api/page-kit.css", get(routes::pages::kit))
         .route("/api/terminal/socket", get(routes::terminal::browser_socket))

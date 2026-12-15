@@ -146,23 +146,7 @@ pub fn parse_agent_reasoning_effort(
     cli: &str,
     model: &str,
 ) -> std::result::Result<Option<Option<String>>, String> {
-    let Some(value) = raw else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(Some(None));
-    }
-    let Some(text) = value.as_str() else {
-        return Err(REASONING_EFFORT_ERROR.to_string());
-    };
-    let trimmed = text.trim().to_ascii_lowercase();
-    if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none") {
-        return Ok(Some(None));
-    }
-    if !AGENT_REASONING_EFFORTS.contains(&trimmed.as_str()) {
-        return Err(REASONING_EFFORT_ERROR.to_string());
-    }
-    Ok(Some(clamp_effort(cli, model, Some(&trimmed))))
+    crate::effort::parse_agent_reasoning_effort_with_catalog(raw, cli, model, &crate::effort::EffortCatalog::default())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

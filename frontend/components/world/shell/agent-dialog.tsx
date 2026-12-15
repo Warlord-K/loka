@@ -1727,7 +1727,9 @@ export const AgentDialog = memo(function AgentDialog({
                       <Fragment key={m.id}>
                         {divider}
                         <div data-message-id={m.id} className={cn("group my-2 max-w-240 rounded-lg", MESSAGE_BODY_INDENT, highlighted === m.id && HIGHLIGHT)}>
-                          <ShellRunCard meta={m.meta} body={m.body} agentName={agent.name} canRun={!!meId && agent.owner_user_id === meId} />
+                          <div {...quoteProps(`msg:${m.id}`, m.meta.command ? `Output of ${m.meta.command.length > 60 ? `${m.meta.command.slice(0, 60)}...` : m.meta.command}` : "Command output", `agent:${agent.id}`)}>
+                            <ShellRunCard meta={m.meta} body={m.body} agentName={agent.name} canRun={!!meId && agent.owner_user_id === meId} />
+                          </div>
                           <div className="mt-0.5 flex items-center gap-1">
                             <MessageStamp createdAt={m.created_at} />
                             <LinkButton reference={m.id} />
