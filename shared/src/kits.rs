@@ -543,6 +543,8 @@ pub struct PublishedKit {
     pub install_count: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1379,13 +1381,15 @@ struct KitRow {
     install_count: i32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    registry_url: Option<String>,
+    registry_key: Option<String>,
 }
 
 impl KitRow {
     fn into_published(self) -> PublishedKit {
         let needs: Vec<KitNeed> = serde_json::from_value(self.needs).unwrap_or_default();
         let scan_report: ScanReport = serde_json::from_value(self.scan_report).unwrap_or_default();
-        let url = share_url(&self.token);
+        let url = self.registry_url.clone().unwrap_or_else(|| share_url(&self.token));
         PublishedKit {
             id: self.id,
             owner_user_id: self.owner_user_id,
@@ -1406,6 +1410,7 @@ impl KitRow {
             install_count: self.install_count,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            share_error: None,
         }
     }
 }
@@ -1517,7 +1522,7 @@ struct SourceAgentRow {
 }
 
 const KIT_SELECT: &str = "SELECT id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id,
-    title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at
+    title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key
   FROM world_kits";
 
 impl WorldStore {
@@ -1852,7 +1857,7 @@ impl WorldStore {
         let row = sqlx::query_as::<_, KitRow>(
             "INSERT INTO world_kits (owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, expires_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12)
-             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at",
+             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key",
         )
         .bind(owner)
         .bind(org)
@@ -1868,7 +1873,7 @@ impl WorldStore {
         .bind(expires_at)
         .fetch_one(self.pool())
         .await?;
-        Ok(row.into_published())
+        Ok(self.share_on_registry(row).await)
     }
 
     pub async fn republish_kit(
@@ -1922,7 +1927,7 @@ impl WorldStore {
             "UPDATE world_kits
              SET title = $2, summary = $3, version = version + 1, manifest = $4, needs = $5, scan_report = $6, expires_at = $7, updated_at = NOW()
              WHERE id = $1
-             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at",
+             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key",
         )
         .bind(kit_id)
         .bind(&next_title)
@@ -1933,7 +1938,7 @@ impl WorldStore {
         .bind(next_expires)
         .fetch_one(self.pool())
         .await?;
-        Ok(row.into_published())
+        Ok(self.share_on_registry(row).await)
     }
 
     pub async fn list_kits(&self, user: Uuid, org: Uuid, admin: bool) -> Result<Vec<PublishedKit>> {
@@ -1985,11 +1990,18 @@ impl WorldStore {
             "UPDATE world_kits
              SET revoked_at = COALESCE(revoked_at, NOW()), updated_at = NOW()
              WHERE id = $1
-             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at",
+             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key",
         )
         .bind(kit_id)
         .fetch_one(self.pool())
         .await?;
+        if let (Some(url), Some(key)) = (updated.registry_url.as_deref(), updated.registry_key.as_deref()) {
+            if let Ok(KitRef { token, origin: Some(origin) }) = parse_kit_ref(url) {
+                if let Err(error) = revoke_on_registry(&origin, &token, key).await {
+                    tracing::warn!(kit = %updated.id, error = %error, "could not revoke the registry copy of a shared setup");
+                }
+            }
+        }
         Ok(updated.into_published())
     }
 
@@ -2010,6 +2022,19 @@ impl WorldStore {
         .bind(token)
         .fetch_optional(self.pool())
         .await?;
+        let row = match row {
+            Some(row) => Some(row),
+            None => {
+                sqlx::query_as::<_, PublicKitRow>(
+                    "SELECT id, token, kind, title, summary, version, author, manifest, needs, install_count, created_at, updated_at
+                     FROM world_kit_uploads
+                     WHERE token = $1 AND revoked_at IS NULL",
+                )
+                .bind(token)
+                .fetch_optional(self.pool())
+                .await?
+            }
+        };
         let Some(row) = row else { return Ok(None) };
         let manifest: KitManifest = serde_json::from_value(row.manifest)?;
         let needs: Vec<KitNeed> = serde_json::from_value(row.needs).unwrap_or_else(|_| collect_needs(&manifest));
@@ -2089,7 +2114,7 @@ impl WorldStore {
         if local {
             sqlx::query(
                 "INSERT INTO world_kit_installs (kit_id, installer_user_id, org_id, created_agent_ids, created_team_id)
-                 VALUES ($1, $2, $3, $4, $5)",
+                 SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM world_kits WHERE id = $1)",
             )
             .bind(preview.id)
             .bind(installer)
@@ -2099,6 +2124,10 @@ impl WorldStore {
             .execute(self.pool())
             .await?;
             sqlx::query("UPDATE world_kits SET install_count = install_count + 1 WHERE id = $1")
+                .bind(preview.id)
+                .execute(self.pool())
+                .await?;
+            sqlx::query("UPDATE world_kit_uploads SET install_count = install_count + 1 WHERE id = $1")
                 .bind(preview.id)
                 .execute(self.pool())
                 .await?;
@@ -2255,6 +2284,293 @@ pub async fn fetch_remote_kit(origin: &str, token: &str) -> std::result::Result<
         crate::feeds::public_only_client(std::time::Duration::from_secs(5)).map_err(KitError::Internal)?
     };
     fetch_remote_kit_with_client(&normalized_origin, token, &client, !private_allowed).await
+}
+
+pub const KIT_KEY_HEADER: &str = "x-loka-kit-key";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KitUpload {
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    pub manifest: KitManifest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KitUploadReceipt {
+    pub token: String,
+    pub url: String,
+    pub version: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_key: Option<String>,
+}
+
+pub fn accepts_kit_uploads() -> bool {
+    match std::env::var("WORLD_KIT_UPLOADS") {
+        Ok(raw) => matches!(raw.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1"),
+        Err(_) => origin_of_url(&crate::app_links::app_url()).as_deref() == Some(DEFAULT_KIT_REGISTRY_URL),
+    }
+}
+
+pub fn mirror_registry() -> Option<String> {
+    let own = crate::app_links::app_url();
+    if !is_local_origin(&own) {
+        return None;
+    }
+    let registry = default_registry_origin()?;
+    (origin_of_url(&own).as_deref() != Some(registry.as_str())).then_some(registry)
+}
+
+struct CheckedUpload {
+    kind: KitKind,
+    title: String,
+    summary: String,
+    author: Option<String>,
+    manifest: KitManifest,
+    needs: Vec<KitNeed>,
+}
+
+fn check_upload(upload: KitUpload) -> std::result::Result<CheckedUpload, KitError> {
+    if upload.manifest.format != KIT_FORMAT {
+        return Err(KitError::Invalid("This is not a Loka setup.".into()));
+    }
+    if upload.manifest.version < 1 || upload.manifest.version > KIT_VERSION {
+        return Err(KitError::Invalid("This setup was made by a newer Loka.".into()));
+    }
+    let kind = KitKind::parse(&upload.kind).map_err(|e| KitError::Invalid(e.to_string()))?;
+    if upload.manifest.agents.is_empty() {
+        return Err(KitError::Invalid("This setup does not include any agents.".into()));
+    }
+    let title = clean_text(&upload.title, MAX_TITLE_CHARS);
+    if title.is_empty() {
+        return Err(KitError::Invalid("Give this setup a title.".into()));
+    }
+    let summary = clean_text(&upload.summary, MAX_SUMMARY_CHARS);
+    let author = upload.author.as_deref().map(|a| clean_text(a, MAX_TITLE_CHARS)).filter(|a| !a.is_empty());
+    let report = scan_manifest(&title, &summary, &upload.manifest, &[]);
+    if report.blocked {
+        return Err(KitError::SecretsDetected(report));
+    }
+    let needs = collect_needs(&upload.manifest);
+    Ok(CheckedUpload { kind, title, summary, author, manifest: upload.manifest, needs })
+}
+
+impl WorldStore {
+    pub async fn upload_kit(&self, upload: KitUpload) -> std::result::Result<KitUploadReceipt, KitError> {
+        let checked = check_upload(upload)?;
+        let token = new_token();
+        let key = new_token();
+        sqlx::query(
+            "INSERT INTO world_kit_uploads (token, key_hash, kind, title, summary, author, manifest, needs)
+             VALUES ($1, sha256(convert_to($2, 'UTF8')), $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(&token)
+        .bind(&key)
+        .bind(checked.kind.as_str())
+        .bind(&checked.title)
+        .bind(&checked.summary)
+        .bind(&checked.author)
+        .bind(serde_json::to_value(&checked.manifest).map_err(|e| anyhow!(e))?)
+        .bind(serde_json::to_value(&checked.needs).map_err(|e| anyhow!(e))?)
+        .execute(self.pool())
+        .await?;
+        Ok(KitUploadReceipt { url: share_url(&token), token, version: 1, manage_key: Some(key) })
+    }
+
+    pub async fn update_uploaded_kit(&self, token: &str, key: &str, upload: KitUpload) -> std::result::Result<KitUploadReceipt, KitError> {
+        let checked = check_upload(upload)?;
+        let version: Option<i32> = sqlx::query_scalar(
+            "UPDATE world_kit_uploads
+             SET kind = $3, title = $4, summary = $5, author = $6, manifest = $7, needs = $8, version = version + 1, updated_at = NOW()
+             WHERE token = $1 AND key_hash = sha256(convert_to($2, 'UTF8')) AND revoked_at IS NULL
+             RETURNING version",
+        )
+        .bind(token)
+        .bind(key)
+        .bind(checked.kind.as_str())
+        .bind(&checked.title)
+        .bind(&checked.summary)
+        .bind(&checked.author)
+        .bind(serde_json::to_value(&checked.manifest).map_err(|e| anyhow!(e))?)
+        .bind(serde_json::to_value(&checked.needs).map_err(|e| anyhow!(e))?)
+        .fetch_optional(self.pool())
+        .await?;
+        let version = version.ok_or(KitError::NotFound)?;
+        Ok(KitUploadReceipt { token: token.to_string(), url: share_url(token), version, manage_key: None })
+    }
+
+    pub async fn revoke_uploaded_kit(&self, token: &str, key: &str) -> std::result::Result<(), KitError> {
+        let done = sqlx::query(
+            "UPDATE world_kit_uploads SET revoked_at = COALESCE(revoked_at, NOW()), updated_at = NOW()
+             WHERE token = $1 AND key_hash = sha256(convert_to($2, 'UTF8'))",
+        )
+        .bind(token)
+        .bind(key)
+        .execute(self.pool())
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(KitError::NotFound);
+        }
+        Ok(())
+    }
+
+    async fn kit_upload_for(&self, row: &KitRow) -> Result<KitUpload> {
+        let author: Option<String> = sqlx::query_scalar("SELECT NULLIF(btrim(name), '') FROM users WHERE id = $1")
+            .bind(row.owner_user_id)
+            .fetch_optional(self.pool())
+            .await?
+            .flatten();
+        Ok(KitUpload {
+            kind: row.kind.clone(),
+            title: row.title.clone(),
+            summary: row.summary.clone(),
+            author,
+            manifest: serde_json::from_value(row.manifest.clone())?,
+        })
+    }
+
+    async fn share_on_registry(&self, mut row: KitRow) -> PublishedKit {
+        let Some(registry) = mirror_registry() else { return row.into_published() };
+        let shared = match self.kit_upload_for(&row).await {
+            Ok(upload) => mirror_kit(&registry, row.registry_url.as_deref(), row.registry_key.as_deref(), &upload).await,
+            Err(error) => Err(KitError::Internal(error)),
+        };
+        match shared {
+            Ok((url, key)) => {
+                let saved = sqlx::query("UPDATE world_kits SET registry_url = $2, registry_key = $3 WHERE id = $1")
+                    .bind(row.id)
+                    .bind(&url)
+                    .bind(&key)
+                    .execute(self.pool())
+                    .await;
+                if let Err(error) = saved {
+                    tracing::warn!(kit = %row.id, %error, "could not save the registry link of a shared setup");
+                }
+                row.registry_url = Some(url);
+                row.registry_key = Some(key);
+                row.into_published()
+            }
+            Err(error) => {
+                let mut published = row.into_published();
+                published.share_error = Some(format!("Could not create a link on {registry}: {error}. The setup file still works."));
+                published
+            }
+        }
+    }
+}
+
+async fn mirror_kit(registry: &str, url: Option<&str>, key: Option<&str>, upload: &KitUpload) -> std::result::Result<(String, String), KitError> {
+    if let (Some(url), Some(key)) = (url, key) {
+        if let Ok(KitRef { token, origin: Some(origin) }) = parse_kit_ref(url) {
+            if origin == registry {
+                match update_on_registry(registry, &token, key, upload).await {
+                    Ok(receipt) => return Ok((receipt.url, key.to_string())),
+                    Err(KitError::NotFound) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    let receipt = publish_on_registry(registry, upload).await?;
+    let key = receipt.manage_key.ok_or_else(|| KitError::Invalid("The registry did not return a key for this setup.".into()))?;
+    Ok((receipt.url, key))
+}
+
+fn registry_client(origin: &str) -> std::result::Result<(String, reqwest::Client), KitError> {
+    let normalized = origin_of_url(origin).ok_or_else(|| KitError::Invalid("Not a valid registry address.".into()))?;
+    let private_allowed = crate::feeds::allow_private();
+    if !private_allowed && !normalized.starts_with("https://") {
+        return Err(KitError::Invalid("The setup registry must use https://.".into()));
+    }
+    crate::feeds::check_url(&format!("{normalized}/api/kits")).map_err(|e| KitError::Invalid(e.to_string()))?;
+    let client = if private_allowed {
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| KitError::Internal(e.into()))?
+    } else {
+        crate::feeds::public_only_client(std::time::Duration::from_secs(5)).map_err(KitError::Internal)?
+    };
+    Ok((normalized, client))
+}
+
+async fn registry_reply(response: reqwest::Response, origin: &str) -> std::result::Result<reqwest::Response, KitError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if matches!(status, reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
+        return Err(KitError::NotFound);
+    }
+    let message = response
+        .bytes()
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+        .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| format!("{origin} answered HTTP {}", status.as_u16()));
+    Err(KitError::Invalid(message))
+}
+
+async fn read_receipt(response: reqwest::Response, origin: &str) -> std::result::Result<KitUploadReceipt, KitError> {
+    let body = response.bytes().await.map_err(|e| KitError::Invalid(format!("Could not read the reply from {origin}: {e}")))?;
+    serde_json::from_slice(&body).map_err(|_| KitError::Invalid(format!("{origin} did not return a setup link.")))
+}
+
+pub async fn publish_on_registry_with_client(origin: &str, upload: &KitUpload, client: &reqwest::Client) -> std::result::Result<KitUploadReceipt, KitError> {
+    let response = client
+        .post(format!("{origin}/api/kits"))
+        .timeout(std::time::Duration::from_secs(20))
+        .header(reqwest::header::USER_AGENT, concat!("Loka-kit-client/", env!("CARGO_PKG_VERSION")))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(serde_json::to_vec(upload).map_err(|e| KitError::Internal(e.into()))?)
+        .send()
+        .await
+        .map_err(|e| KitError::Invalid(format!("Could not reach {origin}: {e}")))?;
+    let receipt = read_receipt(registry_reply(response, origin).await?, origin).await?;
+    if !valid_token(&receipt.token) || parse_kit_ref(&receipt.url).map(|r| r.token).ok().as_deref() != Some(receipt.token.as_str()) {
+        return Err(KitError::Invalid(format!("{origin} returned an invalid setup link.")));
+    }
+    Ok(receipt)
+}
+
+pub async fn publish_on_registry(origin: &str, upload: &KitUpload) -> std::result::Result<KitUploadReceipt, KitError> {
+    let (origin, client) = registry_client(origin)?;
+    publish_on_registry_with_client(&origin, upload, &client).await
+}
+
+pub async fn update_on_registry(origin: &str, token: &str, key: &str, upload: &KitUpload) -> std::result::Result<KitUploadReceipt, KitError> {
+    let (origin, client) = registry_client(origin)?;
+    let response = client
+        .put(format!("{origin}/api/kits/{token}"))
+        .timeout(std::time::Duration::from_secs(20))
+        .header(KIT_KEY_HEADER, key)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(serde_json::to_vec(upload).map_err(|e| KitError::Internal(e.into()))?)
+        .send()
+        .await
+        .map_err(|e| KitError::Invalid(format!("Could not reach {origin}: {e}")))?;
+    read_receipt(registry_reply(response, &origin).await?, &origin).await
+}
+
+pub async fn revoke_on_registry(origin: &str, token: &str, key: &str) -> std::result::Result<(), KitError> {
+    let (origin, client) = registry_client(origin)?;
+    let response = client
+        .delete(format!("{origin}/api/kits/{token}"))
+        .timeout(std::time::Duration::from_secs(15))
+        .header(KIT_KEY_HEADER, key)
+        .send()
+        .await
+        .map_err(|e| KitError::Invalid(format!("Could not reach {origin}: {e}")))?;
+    match registry_reply(response, &origin).await {
+        Ok(_) | Err(KitError::NotFound) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -2940,6 +3256,91 @@ mod tests {
         let mut leaky = raw;
         leaky.manifest.agents[0].persona = Some("Token ghp_1234567890abcdef1234567890abcdef1234".into());
         assert!(matches!(normalize_external_preview(leaky, Some(&token)), Err(KitError::SecretsDetected(_))));
+    }
+
+    fn sample_upload() -> KitUpload {
+        let mut manifest = sample_manifest();
+        manifest.schedules.clear();
+        KitUpload { kind: "agent".into(), title: "Shared from a Mac".into(), summary: "An unlisted setup".into(), author: Some("Ada".into()), manifest }
+    }
+
+    #[tokio::test]
+    async fn uploaded_kits_preview_update_only_with_their_key_and_revoke() -> Result<()> {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await? else { return Ok(()) };
+        let store = WorldStore::new(db.pool().clone());
+        let receipt = store.upload_kit(sample_upload()).await.map_err(|e| anyhow!("{e}"))?;
+        let key = receipt.manage_key.clone().expect("a new upload returns its key");
+        assert!(valid_token(&receipt.token) && valid_token(&key));
+        assert!(receipt.url.ends_with(&format!("/kit/{}", receipt.token)));
+
+        let preview = store.get_public_kit(&receipt.token).await?.expect("uploaded setup previews");
+        assert_eq!(preview.title, "Shared from a Mac");
+        assert_eq!(preview.author.as_deref(), Some("Ada"));
+        assert!(preview.needs.iter().any(|n| n.kind == "secret" && n.name == "GITHUB_TOKEN"));
+
+        let mut changed = sample_upload();
+        changed.title = "Shared again".into();
+        assert!(matches!(store.update_uploaded_kit(&receipt.token, &new_token(), changed.clone()).await, Err(KitError::NotFound)));
+        let updated = store.update_uploaded_kit(&receipt.token, &key, changed).await.map_err(|e| anyhow!("{e}"))?;
+        assert_eq!(updated.version, 2);
+        assert!(updated.manage_key.is_none());
+        assert_eq!(store.get_public_kit(&receipt.token).await?.expect("still live").title, "Shared again");
+
+        let mut leaky = sample_upload();
+        leaky.manifest.agents[0].persona = Some("use ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
+        assert!(matches!(store.upload_kit(leaky).await, Err(KitError::SecretsDetected(_))));
+        let mut empty = sample_upload();
+        empty.manifest.agents.clear();
+        assert!(matches!(store.upload_kit(empty).await, Err(KitError::Invalid(_))));
+
+        assert!(matches!(store.revoke_uploaded_kit(&receipt.token, &new_token()).await, Err(KitError::NotFound)));
+        store.revoke_uploaded_kit(&receipt.token, &key).await.map_err(|e| anyhow!("{e}"))?;
+        assert!(store.get_public_kit(&receipt.token).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publishing_to_a_registry_posts_the_upload_and_checks_the_link() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let token = new_token();
+        let key = new_token();
+        let reply = serde_json::to_vec(&KitUploadReceipt { token: token.clone(), url: format!("http://{addr}/kit/{token}"), version: 1, manage_key: Some(key.clone()) })?;
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap();
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&seen).to_string();
+            let ok = text.starts_with("POST /api/kits ") && text.contains("\"Shared from a Mac\"");
+            let status = if ok { "201 Created" } else { "400 Bad Request" };
+            let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len());
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&reply).await.unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let receipt = publish_on_registry_with_client(&format!("http://{addr}"), &sample_upload(), &client).await.map_err(|e| anyhow!("{e}"))?;
+        server.await?;
+        assert_eq!(receipt.token, token);
+        assert_eq!(receipt.manage_key.as_deref(), Some(key.as_str()));
+        Ok(())
     }
 
     #[tokio::test]

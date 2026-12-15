@@ -400,6 +400,9 @@ impl Server {
                             "Published {} setup \"{}\" (v{}).\nPreview & 1-click install link: {}\nSetup id: {}",
                             published.kind, published.title, published.version, published.url, published.id
                         );
+                        if let Some(error) = published.share_error.as_deref() {
+                            out.push_str(&format!("\n{error}"));
+                        }
                         if loka_shared::kits::is_local_origin(&published.url) {
                             out.push_str("\nNote: this Loka runs locally on this Mac, so the link only opens here. Download the setup file from Settings > Shared setups to share it with someone else.");
                         }

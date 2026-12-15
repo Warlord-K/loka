@@ -130,10 +130,14 @@ function ShareKitDialogBody({
             <div className="rounded-lg border-2 border-w-ok/60 bg-w-mint/45 p-3.5">
               <p className="text-w-sm font-semibold text-w-strong">Share link ready (v{published.version})</p>
               <p className="mt-1 break-all font-mono text-w-xs text-w-text">{published.url}</p>
-              {isLocalKitUrl(published.url) && (
-                <p className="mt-2 text-w-xs text-w-text2">
-                  This link works on this Mac only. Download the setup file to share it with someone on another device.
-                </p>
+              {published.share_error ? (
+                <p className="mt-2 text-w-xs text-w-text2">{published.share_error} This link works on this Mac only until you update the setup again.</p>
+              ) : (
+                isLocalKitUrl(published.url) && (
+                  <p className="mt-2 text-w-xs text-w-text2">
+                    This link works on this Mac only. Download the setup file to share it with someone on another device.
+                  </p>
+                )
               )}
             </div>
             {published.needs.length > 0 && (
@@ -196,6 +200,12 @@ function ShareKitDialogBody({
                 placeholder="Never"
               />
             </label>
+
+            {typeof window !== "undefined" && isLocalKitUrl(window.location.href) && (
+              <p className="rounded-lg border border-w-line bg-w-card p-3 text-w-xs text-w-text2">
+                This Loka runs on your Mac, so publishing puts an unlisted copy on loka.ygpt.dev and the link opens anywhere. Revoke it here to take it down.
+              </p>
+            )}
 
             {error && (
               <div role="alert" className="rounded-lg border-2 border-w-danger/60 bg-w-rose/60 p-3 text-w-xs text-w-danger">

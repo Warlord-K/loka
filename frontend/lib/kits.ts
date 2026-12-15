@@ -152,6 +152,7 @@ export interface PublishedKit {
   install_count: number;
   created_at: string;
   updated_at: string;
+  share_error?: string;
 }
 
 export interface PublicKitPreview {

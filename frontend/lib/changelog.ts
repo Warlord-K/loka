@@ -9,7 +9,7 @@ export const CHANGELOG: ChangelogEntry[] = [
     date: "2026-12-15",
     title: "Shared setups, a terminal font picker, Cmd W closes tabs, and a new welcome guide",
     items: [
-      "**Shared agent and team setups**: open an unlisted setup link straight in the Loka Mac app, paste a link or import a setup file in Settings > Shared setups or Cmd K, and download a setup file to share any agent or team.",
+      "**Shared agent and team setups**: share any agent or team as an unlisted link that opens on any device, open shared links straight in the Loka Mac app, or paste a link or import a setup file in Settings > Shared setups or Cmd K.",
       "**Terminal font**: choose an installed monospace font in Settings > Terminal. The change applies across the Terminal tab, Folders and workspaces while your shells keep running.",
       "**Cmd W closes the tab in front**: it closes the focused tab or split instead of hiding the whole window, and falls back to closing the window only when no tab can close.",
       "**A new Welcome to Loka guide**: the welcome page in Pages shows how Loka works in three steps and has cards that open each part of the app. Home puts it first in Getting started, which counts setup as your first step and adds building your team.",
