@@ -6,6 +6,13 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-15",
+    title: "Cmd W closes the tab in front",
+    items: [
+      "**Cmd W closes the tab in front**: it closes the focused tab or split instead of hiding the whole window, and falls back to closing the window only when no tab can close.",
+    ],
+  },
+  {
     date: "2026-12-14",
     title: "Connect your tools during setup, a welcome guide and help one click away",
     items: [
