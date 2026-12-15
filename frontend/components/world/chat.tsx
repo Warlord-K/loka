@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { AnimatePresence, motion } from "motion/react";
 import { qk } from "@/lib/query-keys";
 import {
@@ -14,7 +15,7 @@ import {
   type OptimisticSend,
 } from "@/lib/world-cache-guard";
 import { getWorldScopeTag, usePeopleQuery, useWorldPrefetchers, useWorldScopeTag } from "@/lib/world-queries";
-import { ArrowLeft, CaretDown, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, Star, UserCircle, UsersThree, X } from "@phosphor-icons/react";
+import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, Star, UserCircle, UsersThree, X } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
 import { conversationIsForeground, conversationIsForegroundNow, guardedDetailLoader, type ConversationForeground, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
@@ -28,6 +29,7 @@ import {
   matchesQuery,
   worldApi,
   type ChannelDetail,
+  type ChannelMember,
   type ChannelMessage,
   type ChannelSummary,
   type Person,
@@ -36,7 +38,7 @@ import {
   type Attachment,
 } from "@/lib/world";
 import { dedupeAgentJobs } from "@/lib/world-jobs";
-import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, FOCUS, INPUT, MODAL, NAV_GLIDE, NAV_HEADING, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, SCRIM, SIDEBAR, UNREAD, WINDOW } from "./styles";
+import { BTN_PRIMARY, BTN_SECONDARY, CHUNKY, FOCUS, INPUT, MENU, MODAL, NAV_GLIDE, NAV_HEADING, NAV_ITEM, NAV_OFF, NAV_ON, NAV_PILL, SCRIM, SIDEBAR, SIDEBAR_BAR, UNREAD, VIEW_BAR, WINDOW, FIELD, FIELD_FOCUS_WITHIN } from "./styles";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import Glide from "./glide";
 import { EntityPicker } from "./entity-picker";
@@ -47,7 +49,7 @@ import { useDraft, useDraftKeys } from "./drafts";
 import { channelRef, useMessageJump } from "./message-links";
 import { QuotedBlock, QuotePreview, quoteProps, useQuote, type MessageQuote } from "./quote";
 import { useConversationReveal, AttachButton, AttachmentGrid, DayDivider, DropHint, DayPill, UnreadLine, UnreadPill, MessageEditor, NewMessagesPill, PendingStrip, RichText, SendButton, useAgentHandles, useAttachments, useFollowBottom, usePersonHandles, useRefetchOnResume } from "./chat-kit";
-import { AgentAvatar, AgentFace, PersonAvatar, lookPortrait, portraitOf, startsGroup, useArtVersion, type Portrait } from "./channel-ui";
+import { AgentAvatar, AgentFace, PersonAvatar, portraitOf, risographPortrait, startsGroup, useArtVersion, type Portrait } from "./channel-ui";
 import { AvatarGroup } from "./avatar-group";
 import { buildMentionCandidates, useMentionPicker, type MentionCandidate } from "./mention-picker";
 import { CloseButton, EmptyStage, EmptyState, GHOST_ICON_BTN, SidebarEdgeToggle, WindowHeader, ListEmpty } from "./settings-shell";
@@ -57,7 +59,7 @@ import { TypingLine } from "./typing";
 import { ChannelSeen } from "./seen";
 import { RepliesButton, ThreadPanel, type ThreadItem } from "./thread-panel";
 import { MessageAuthor, MessageRow, useFreshMessages } from "./message-row";
-import { AuthorProfilePopover, type ProfileSubject } from "./profile-card";
+import { AuthorProfilePopover, ChatPresenceContext, type ProfileSubject } from "./profile-card";
 import { CollapsibleContent, CollapsibleSwap } from "./controls";
 import { PaneResizer, usePaneWidth } from "./pane-resizer";
 import { RunCommandContext, runCommandFor, type RunCommand } from "./run-command";
@@ -144,7 +146,79 @@ function channelRunnersMap(agents: WorldAgent[], meId: string | null): Map<strin
 
 function authorPortrait(m: ChannelMessage, agent: WorldAgent | undefined, portraits: Record<string, Portrait | null>): Portrait | null {
   if (agent) return portraits[agent.id] ?? null;
-  return m.author_look ? lookPortrait(m.author_look, 3) : null;
+  return m.author_agent_id ? risographPortrait(`agent:${m.author_agent_id}`) : null;
+}
+
+function memberPortrait(m: ChannelMember, portraits: Record<string, Portrait | null>): Portrait | null {
+  if (portraits[m.member_id]) return portraits[m.member_id] ?? null;
+  return m.member_kind === "agent" ? risographPortrait(`agent:${m.member_id}`) : null;
+}
+
+function ChannelMembersPopover({
+  members,
+  topic,
+  portraits,
+  onMention,
+  trigger,
+}: {
+  members: ChannelMember[];
+  topic?: string | null;
+  portraits: Record<string, Portrait | null>;
+  onMention: (name: string) => void;
+  trigger: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
+      <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content side="bottom" align="end" sideOffset={8} collisionPadding={12} className={cn(MENU, "w-64 max-w-(--radix-popover-content-available-width) p-0")}>
+          {topic && (
+            <div className="border-b border-w-line px-3 py-2">
+              <p className="whitespace-pre-wrap break-words text-w-xs leading-relaxed text-w-text2">{topic}</p>
+            </div>
+          )}
+          <div className="px-3 pt-2 pb-1">
+            <p className="text-w-xs font-semibold text-w-muted">
+              {members.length} {members.length === 1 ? "member" : "members"}
+            </p>
+          </div>
+          <div className="max-h-72 overflow-y-auto px-1 pb-1">
+            {members.map((m) => (
+              <button
+                key={`${m.member_kind}:${m.member_id}`}
+                type="button"
+                aria-label={`Mention ${m.name}`}
+                onClick={() => {
+                  onMention(m.name);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-w-sm text-w-text transition-colors hover:bg-w-sand",
+                  FOCUS,
+                  "focus-visible:ring-offset-0",
+                )}
+              >
+                {m.member_kind === "agent" ? (
+                  <AgentAvatar portrait={memberPortrait(m, portraits)} emoji={m.emoji} size={22} soft />
+                ) : (
+                  <PersonAvatar id={m.member_id} name={m.name} size={22} soft />
+                )}
+                <span title={m.name} className="min-w-0 flex-1 truncate font-medium text-w-strong">
+                  {m.name}
+                </span>
+                {m.member_kind === "agent" && (
+                  <span className="shrink-0 rounded-[0.3rem] border border-w-line2 bg-w-field px-1.5 py-0.5 text-w-3xs font-semibold leading-none text-w-muted">
+                    Agent
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
 }
 
 function channelThreadItem(
@@ -274,10 +348,6 @@ export function ChatPanel({
     setPeopleState(list);
   }, [queryClient]);
   const [current, setCurrentChannel] = useState<string | null>(initialChannel ?? null);
-  const [channelInfoOpen, setChannelInfoOpen] = useState(false);
-  useEffect(() => {
-    setChannelInfoOpen(false);
-  }, [current]);
   const [agentId, setAgentId] = useState<string | null>(initialChannel ? null : initialAgent);
   const selectionVersion = useRef(0);
   const activeChannel = useRef<string | null>(null);
@@ -1222,7 +1292,25 @@ export function ChatPanel({
   const dmAvatarId = (c: { id: string; peers?: string | null; peer_id?: string | null }) => dmPeerId(c, detail, meId, people);
   useTabTitle(agentId ? undefined : current && detail && detail.id === current ? (detail.kind === "dm" ? dmTitle(detail) : `#${detail.name}`) : current ? undefined : null);
 
+  const presenceKey = agentId
+    ? `a:${agentId}`
+    : detail && detail.id === current && detail.kind === "dm"
+      ? detail.members
+          .filter((m) => m.member_kind === "user" && m.member_id !== meId)
+          .map((m) => `u:${m.member_id}`)
+          .sort()
+          .join(",")
+      : "";
+  const presence = useMemo(() => {
+    const keys = presenceKey ? presenceKey.split(",") : [];
+    return {
+      agentIds: keys.filter((k) => k.startsWith("a:")).map((k) => k.slice(2)),
+      personIds: keys.filter((k) => k.startsWith("u:")).map((k) => k.slice(2)),
+    };
+  }, [presenceKey]);
+
   return (
+    <ChatPresenceContext.Provider value={presence}>
     <div
       data-message-jump-tab={companionTabKey}
       role={compact ? "region" : "dialog"}
@@ -1252,7 +1340,7 @@ export function ChatPanel({
           }}
           style={listPane.style}
           className={cn(
-            "min-h-0 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r-2 border-w-line px-2.5 pb-4 pt-3 text-w-sm sm:[&>*:not(.absolute)]:min-w-55",
+            "min-h-0 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r border-w-line px-2.5 pb-4 text-w-sm sm:[&>*:not(.absolute)]:min-w-55",
             listMoving && "transition-[width,opacity,padding,visibility] duration-300 ease-w-drawer motion-reduce:transition-none",
             !compact && "sm:flex",
             !compact && (listHidden ? "sm:invisible sm:w-0! sm:border-r-0 sm:px-0 sm:opacity-0" : listPane.custom ? "sm:w-(--pane-w)" : "sm:w-60 xl:w-64"),
@@ -1262,20 +1350,22 @@ export function ChatPanel({
           )}
         >
           <Glide hover=".nav-off" className={NAV_PILL} />
-          <FilterField
-            value={filter}
-            onChange={setFilter}
-            placeholder="Find a chat"
-            className="mb-4 w-full max-w-xs shrink-0"
-            onEnter={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.click()}
-            onArrowDown={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.focus()}
-          />
+          <div className={cn(SIDEBAR_BAR, "-mx-2.5 mb-1 px-2.5")}>
+            <FilterField
+              value={filter}
+              onChange={setFilter}
+              placeholder="Find a chat"
+              className="w-full"
+              onEnter={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.click()}
+              onArrowDown={() => asideRef.current?.querySelector<HTMLButtonElement>("button[data-chat-item]")?.focus()}
+            />
+          </div>
           {!channelsLoaded ? (
             <ListSkeleton rows={6} compact label="Loading chats" />
           ) : (
           <div className="flex flex-col">
           <ChatSection id="channels" unread={channelsOnly.reduce((n, c) => n + c.unread, 0)} title="Channels" count={channelsOnly.length} collapsed={folded("channels")} onToggle={toggleSection} action={
-            <button type="button" onClick={() => { onBeginNavigation?.(); setCreateError(null); setCreating(true); }} aria-label="New channel" title="New channel" className="grid h-6 w-6 place-items-center rounded-md border border-transparent text-w-muted transition-colors hover:border-w-line2 hover:bg-w-paper hover:text-w-strong">
+            <button type="button" onClick={() => { onBeginNavigation?.(); setCreateError(null); setCreating(true); }} aria-label="New channel" title="New channel" className="grid h-6 w-6 place-items-center rounded-md border border-transparent text-w-muted transition-colors hover:border-w-line2 hover:bg-w-paper hover:text-w-strong touch:h-9 touch:w-9">
               <Plus size={13} weight="bold" />
             </button>
           }>
@@ -1339,7 +1429,7 @@ export function ChatPanel({
                     }}
                     aria-label="New agent"
                     title="New agent"
-                    className="grid h-6 w-6 place-items-center rounded-md border border-transparent text-w-muted transition-colors hover:border-w-line2 hover:bg-w-paper hover:text-w-strong"
+                    className="grid h-6 w-6 place-items-center rounded-md border border-transparent text-w-muted transition-colors hover:border-w-line2 hover:bg-w-paper hover:text-w-strong touch:h-9 touch:w-9"
                   >
                     <Plus size={13} weight="bold" />
                   </button>
@@ -1387,7 +1477,7 @@ export function ChatPanel({
             </div>
           ) : detail ? (
             <>
-              <header ref={channelHead} className="flex h-11 shrink-0 items-center gap-2 border-b border-w-line bg-w-paper px-3 sm:px-4">
+              <header ref={channelHead} className={cn(VIEW_BAR, "bg-w-paper sm:px-4")}>
                 {!locked && (
                   <button type="button" onClick={backToChats} aria-label="Back to chats" className={cn(GHOST_ICON_BTN, "h-8! w-8!", !compact && "sm:hidden")}>
                     <ArrowLeft size={16} weight="bold" />
@@ -1400,49 +1490,121 @@ export function ChatPanel({
                     {detail.kind === "team" ? <UsersThree size={15} weight="duotone" /> : <Hash size={15} weight="duotone" />}
                   </span>
                 )}
-                {detail.topic || detail.kind !== "dm" ? (
-                  <button
-                    type="button"
-                    onClick={() => setChannelInfoOpen((v) => !v)}
-                    aria-expanded={channelInfoOpen}
-                    aria-label="Channel details"
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <h2
+                    title={detail.kind === "dm" ? dmTitle(detail) : detail.name}
                     className={cn(
-                      "group/head flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-w-sand/70",
-                      channelInfoOpen && "bg-w-sand/80",
-                      FOCUS,
-                      "focus-visible:ring-offset-0",
+                      "min-w-0 truncate text-w-sm font-semibold leading-none text-w-strong @sm/thread:text-w-base",
+                      detail.topic && "@md/thread:max-w-[50%] @md/thread:shrink-0",
                     )}
                   >
-                    <span className="truncate text-w-sm font-semibold leading-none text-w-strong @sm/thread:text-w-base">{detail.kind === "dm" ? dmTitle(detail) : detail.name}</span>
-                    {detail.topic ? (
-                      <span className="hidden min-w-0 flex-1 truncate text-w-xs text-w-muted @md/thread:inline">{detail.topic}</span>
-                    ) : (
-                      <span className="hidden shrink-0 text-w-xs text-w-faint @md/thread:inline">{detail.members.length} {detail.members.length === 1 ? "member" : "members"}</span>
-                    )}
-                    <CaretDown size={11} weight="bold" aria-hidden className={cn("shrink-0 text-w-muted transition-[transform,rotate,color] duration-200 ease-w-out group-hover/head:text-w-strong motion-reduce:transition-none", channelInfoOpen && "rotate-180")} />
-                  </button>
-                ) : (
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-w-sm font-semibold leading-none text-w-strong @sm/thread:text-w-base">{dmTitle(detail)}</p>
-                  </div>
-                )}
+                    {detail.kind === "dm" ? dmTitle(detail) : detail.name}
+                  </h2>
+                  {detail.topic && (
+                    <>
+                      <span aria-hidden className="hidden h-3.5 w-px shrink-0 bg-w-line @md/thread:block" />
+                      <PopoverPrimitive.Root>
+                        <PopoverPrimitive.Trigger asChild>
+                          <button
+                            type="button"
+                            title={detail.topic}
+                            aria-label="Channel topic"
+                            className={cn(
+                              "hidden min-w-0 truncate rounded-md px-1 py-0.5 text-left text-w-xs text-w-muted transition-colors hover:bg-w-sand/70 hover:text-w-text @md/thread:block",
+                              FOCUS,
+                              "focus-visible:ring-offset-0",
+                            )}
+                          >
+                            {detail.topic}
+                          </button>
+                        </PopoverPrimitive.Trigger>
+                        <PopoverPrimitive.Portal>
+                          <PopoverPrimitive.Content side="bottom" align="start" sideOffset={8} collisionPadding={12} className={cn(MENU, "w-72 max-w-(--radix-popover-content-available-width) p-3")}>
+                            <p className="truncate text-w-xs font-semibold text-w-muted">
+                              {detail.kind === "team" ? detail.name : detail.kind === "dm" ? dmTitle(detail) : `#${detail.name}`}
+                            </p>
+                            <p className="mt-1 whitespace-pre-wrap break-words text-w-xs leading-relaxed text-w-text">{detail.topic}</p>
+                          </PopoverPrimitive.Content>
+                        </PopoverPrimitive.Portal>
+                      </PopoverPrimitive.Root>
+                    </>
+                  )}
+                </div>
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {detail.kind !== "dm" && (
-                    <AvatarGroup
-                      className="hidden @xl/thread:flex"
-                      overflow={Math.max(0, detail.members.length - 6)}
-                      items={detail.members.slice(0, 6).map((m) => ({
-                        key: `${m.member_kind}:${m.member_id}`,
-                        label: m.name,
-                        actionLabel: `Mention ${m.name}`,
-                        onClick: () => mention(m.name),
-                        node: m.member_kind === "agent" ? (
-                          <AgentAvatar portrait={portraits[m.member_id]} emoji={m.emoji} size={24} soft />
-                        ) : (
-                          <PersonAvatar id={m.member_id} name={m.name} size={24} soft />
-                        ),
-                      }))}
-                    />
+                  {detail.kind !== "dm" && detail.members.length > 0 && (
+                    <>
+                      <AvatarGroup
+                        className="hidden @lg/thread:flex"
+                        overflow={Math.max(0, detail.members.length - 6)}
+                        overflowSlot={
+                          detail.members.length > 6 ? (
+                            <ChannelMembersPopover
+                              members={detail.members}
+                              topic={detail.topic}
+                              portraits={portraits}
+                              onMention={mention}
+                              trigger={(
+                                <button
+                                  type="button"
+                                  aria-label={`Show all ${detail.members.length} members`}
+                                  className={cn(
+                                    "relative z-0 flex rounded-lg border-2 border-w-paper bg-w-paper shadow-[0_1px_0_rgb(var(--w-ink)/0.16)] transition-transform duration-150 hover:-translate-y-0.5 motion-reduce:hover:translate-none",
+                                    FOCUS,
+                                    "focus-visible:ring-offset-0",
+                                  )}
+                                >
+                                  <span className="flex h-7 min-w-7 items-center justify-center rounded-md border border-w-line2 bg-w-sand px-1.5 touch:h-9 touch:min-w-9 text-w-2xs font-semibold tabular-nums text-w-text2 hover:border-w-ink/50 hover:text-w-strong">
+                                    +{detail.members.length - 6}
+                                  </span>
+                                </button>
+                              )}
+                            />
+                          ) : undefined
+                        }
+                        items={detail.members.slice(0, 6).map((m) => ({
+                          key: `${m.member_kind}:${m.member_id}`,
+                          label: m.name,
+                          actionLabel: `Mention ${m.name}`,
+                          onClick: () => mention(m.name),
+                          node: m.member_kind === "agent" ? (
+                            <AgentAvatar portrait={memberPortrait(m, portraits)} emoji={m.emoji} size={24} soft />
+                          ) : (
+                            <PersonAvatar id={m.member_id} name={m.name} size={24} soft />
+                          ),
+                        }))}
+                      />
+                      <ChannelMembersPopover
+                        members={detail.members}
+                        topic={detail.topic}
+                        portraits={portraits}
+                        onMention={mention}
+                        trigger={(
+                          <button
+                            type="button"
+                            aria-label={`Show all ${detail.members.length} ${detail.members.length === 1 ? "member" : "members"}`}
+                            className={cn(
+                              "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-w-line2 bg-w-field/85 px-1.5 touch:h-10 touch:px-2.5 text-w-xs font-semibold tabular-nums text-w-text2 transition-colors hover:border-w-ink/50 hover:bg-w-sand hover:text-w-strong @lg/thread:hidden",
+                              FOCUS,
+                              "focus-visible:ring-offset-0",
+                            )}
+                          >
+                            <span className="hidden items-center -space-x-1.5 @sm/thread:flex">
+                              {detail.members.slice(0, 2).map((m) => (
+                                <span key={`${m.member_kind}:${m.member_id}`} className="flex rounded-md border border-w-paper bg-w-paper">
+                                  {m.member_kind === "agent" ? (
+                                    <AgentAvatar portrait={memberPortrait(m, portraits)} emoji={m.emoji} size={18} soft />
+                                  ) : (
+                                    <PersonAvatar id={m.member_id} name={m.name} size={18} soft />
+                                  )}
+                                </span>
+                              ))}
+                            </span>
+                            <UsersThree size={13} weight="bold" aria-hidden className="@sm/thread:hidden" />
+                            <span>{detail.members.length}</span>
+                          </button>
+                        )}
+                      />
+                    </>
                   )}
                   {detail.kind === "channel" && (
                     <EntityPicker
@@ -1460,32 +1622,6 @@ export function ChatPanel({
                   )}
                 </div>
               </header>
-              <CollapsibleContent open={channelInfoOpen && Boolean(detail.topic || detail.kind !== "dm")}>
-                <div className="shrink-0 space-y-2 border-b border-w-line bg-w-sand/20 px-4 py-2.5 sm:px-5">
-                  {detail.topic && <p className="text-w-xs leading-relaxed text-w-text2">{detail.topic}</p>}
-                  {detail.kind !== "dm" && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="mr-1 text-w-2xs font-semibold text-w-muted">{detail.members.length} {detail.members.length === 1 ? "member" : "members"}</span>
-                      {detail.members.map((m) => (
-                        <button
-                          key={`${m.member_kind}:${m.member_id}`}
-                          type="button"
-                          onClick={() => mention(m.name)}
-                          title={`Mention ${m.name}`}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-w-line bg-w-card/85 py-0.5 pl-1 pr-2 text-w-xs font-medium text-w-text2 transition-colors hover:border-w-ink/45 hover:text-w-strong"
-                        >
-                          {m.member_kind === "agent" ? (
-                            <AgentAvatar portrait={portraits[m.member_id]} emoji={m.emoji} size={18} soft />
-                          ) : (
-                            <PersonAvatar id={m.member_id} name={m.name} size={18} soft />
-                          )}
-                          <span className="max-w-32 truncate">{m.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </CollapsibleContent>
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <div ref={channelBody} className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-5 pt-4 *:first:mt-auto">
                   {visibleMessages.length === 0 && !sending.some((item) => item.targetKey === current) && (readChannel === current || cachedChannel?.messages !== undefined) && (
@@ -1788,7 +1924,7 @@ export function ChatPanel({
                   {...MODAL_MOTION}
                   className={cn(MODAL, "flex w-full max-w-md! flex-col overflow-hidden")}
                 >
-                  <header className="flex shrink-0 items-start gap-3 border-b-2 border-dashed border-w-line2 px-5 py-4">
+                  <header className="flex shrink-0 items-start gap-3 border-b border-w-line px-5 py-4">
                     <span className="grid size-10 shrink-0 place-items-center rounded-xl border-2 border-w-ink bg-w-aqua text-w-link shadow-[0_2px_0_rgb(var(--w-ink))]">
                       <Hash size={19} weight="bold" />
                     </span>
@@ -1816,7 +1952,7 @@ export function ChatPanel({
                             </span>
                           )}
                         </span>
-                        <span className="flex items-center gap-2 rounded-lg border-2 border-w-ink bg-w-field px-3 py-2 transition-shadow duration-150 focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
+                        <span className={cn("flex h-8 items-center gap-2 px-2.5", FIELD, FIELD_FOCUS_WITHIN)}>
                           <Hash size={16} weight="bold" aria-hidden className="shrink-0 text-w-muted" />
                           <input
                             autoFocus
@@ -1897,7 +2033,7 @@ export function ChatPanel({
                     {...MODAL_MOTION}
                     className={cn(MODAL, "flex max-h-[min(84dvh,32rem)] w-full max-w-md! flex-col overflow-hidden")}
                   >
-                    <header className="flex shrink-0 items-start gap-3 border-b-2 border-dashed border-w-line2 px-5 py-4">
+                    <header className="flex shrink-0 items-start gap-3 border-b border-w-line px-5 py-4">
                       <span className="grid size-10 shrink-0 place-items-center rounded-xl border-2 border-w-ink bg-w-aqua text-w-link shadow-[0_2px_0_rgb(var(--w-ink))]">
                         <ChatsCircle size={19} weight="duotone" />
                       </span>
@@ -1967,6 +2103,7 @@ export function ChatPanel({
           document.body,
         )}
     </div>
+    </ChatPresenceContext.Provider>
   );
 }
 

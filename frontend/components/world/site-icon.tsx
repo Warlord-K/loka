@@ -20,6 +20,9 @@ function Icon({ host, size, fallback, className }: { host: string; size: number;
       decoding="async"
       onLoad={() => setState("ok")}
       onError={() => setState("failed")}
+      ref={(el) => {
+        if (el?.complete && el.naturalWidth > 0 && state === "loading") setState("ok");
+      }}
       style={{ width: size, height: size }}
       className={cn("shrink-0 rounded-[0.2rem] object-contain transition-opacity duration-150", state === "ok" ? "opacity-100" : "opacity-0", className)}
     />

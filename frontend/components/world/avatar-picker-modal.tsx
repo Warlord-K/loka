@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
-import { ArrowsOutCardinal, Check, MagnifyingGlassPlus, Trash, UploadSimple, UserCircle } from "@phosphor-icons/react";
+import { Check, ShuffleSimple, Trash, UploadSimple, UserCircle } from "@phosphor-icons/react";
 import {
   AVATAR_BACKDROPS,
   cropAvatarFile,
   FIRST_PARTY_AVATARS,
-  MAX_AVATAR_BYTES,
   notifyMeAvatar,
   renderPresetAvatar,
   useAvatar,
@@ -17,7 +16,9 @@ import {
 import { takeEscape } from "@/lib/escape";
 import { cn } from "@/lib/utils";
 import { worldApi } from "@/lib/world";
-import { lookPortrait, PlayerAvatar, portraitRendering, usePortrait } from "./channel-ui";
+import { AvatarCropper } from "./avatar-cropper";
+import { AvatarLattice } from "./avatar-lattice";
+import { lookPortrait } from "./channel-ui";
 import type { Me } from "./hud";
 import { EASE_SMOOTH, MODAL_MOTION, POPOVER_MOTION, SCRIM_MOTION, SEGMENT_SPRING, SWAP_MOTION } from "./motion";
 import { CloseButton } from "./settings-shell";
@@ -45,22 +46,6 @@ function pastedImage(data: DataTransfer | null) {
   return null;
 }
 
-function PresetThumb({ preset }: { preset: HumanAvatarPreset }) {
-  const portrait = usePortrait(preset.look, 4);
-  const src = portrait?.url ?? preset.fallbackSrc;
-  return (
-    <img
-      src={src}
-      alt=""
-      draggable={false}
-      className={cn(
-        "h-full w-full select-none object-contain object-bottom",
-        portrait ? portraitRendering(portrait) : "[image-rendering:pixelated]",
-      )}
-    />
-  );
-}
-
 export function AvatarPickerModal({
   open,
   me,
@@ -78,15 +63,13 @@ export function AvatarPickerModal({
   const [selectedPreset, setSelectedPreset] = useState<HumanAvatarPreset>(FIRST_PARTY_AVATARS[0]);
   const [backdrop, setBackdrop] = useState<string>(FIRST_PARTY_AVATARS[0].tint);
   const [customBackdrop, setCustomBackdrop] = useState(false);
+  const [shuffle, setShuffle] = useState(0);
 
   const [file, setFile] = useState<File | null>(null);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
-  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [crop, setCrop] = useState<AvatarCrop>({ zoom: 1, panX: 0, panY: 0 });
   const [draggingOver, setDraggingOver] = useState(false);
-  const [panning, setPanning] = useState<{ x: number; y: number; startPanX: number; startPanY: number } | null>(null);
 
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -125,13 +108,11 @@ export function AvatarPickerModal({
   useEffect(() => {
     if (!file) {
       setFileUrl(null);
-      setNatural(null);
       return;
     }
     const url = URL.createObjectURL(file);
     setFileUrl(url);
     const img = new Image();
-    img.onload = () => setNatural({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
     img.onerror = () => {
       setError("That file is not a picture Loka can read.");
       setFile(null);
@@ -139,48 +120,6 @@ export function AvatarPickerModal({
     img.src = url;
     return () => URL.revokeObjectURL(url);
   }, [file]);
-
-  useEffect(() => {
-    if (!open || tab !== "upload" || !file) {
-      setPreviewUrl(null);
-      return;
-    }
-    let alive = true;
-    let objectUrl: string | null = null;
-    const updatePreview = async () => {
-      try {
-        if (file.type === "image/gif" && file.size <= MAX_AVATAR_BYTES && crop.zoom === 1 && crop.panX === 0 && crop.panY === 0 && fileUrl) {
-          if (alive) setPreviewUrl(fileUrl);
-          return;
-        }
-        const blob = await cropAvatarFile(file, crop, 160);
-        objectUrl = URL.createObjectURL(blob);
-        if (alive) setPreviewUrl(objectUrl);
-        else URL.revokeObjectURL(objectUrl);
-      } catch {
-        if (alive) setPreviewUrl(fileUrl);
-      }
-    };
-    void updatePreview();
-    return () => {
-      alive = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [open, tab, file, fileUrl, crop]);
-
-  const cropStageStyle = useMemo(() => {
-    if (!natural) return undefined;
-    const minSide = Math.min(natural.w, natural.h);
-    const ratioX = (natural.w / minSide) * crop.zoom;
-    const ratioY = (natural.h / minSide) * crop.zoom;
-    const overflowX = Math.max(0, ratioX - 1);
-    const overflowY = Math.max(0, ratioY - 1);
-    return {
-      width: `${ratioX * 100}%`,
-      height: `${ratioY * 100}%`,
-      transform: `translate(${(crop.panX * overflowX * 50) / ratioX}%, ${(crop.panY * overflowY * 50) / ratioY}%)`,
-    };
-  }, [natural, crop]);
 
   const acceptFile = (next: File | undefined | null) => {
     if (!next) return;
@@ -249,7 +188,7 @@ export function AvatarPickerModal({
               onClick={(e) => e.stopPropagation()}
               className={cn(MODAL, "@container/avatar flex max-h-[min(46rem,calc(100dvh-1.5rem))] max-w-152 flex-col overflow-hidden")}
             >
-              <header className="flex shrink-0 items-center justify-between gap-3 border-b-2 border-dashed border-w-line2 px-4 py-3 sm:px-5 sm:py-3.5">
+              <header className="flex shrink-0 items-center justify-between gap-3 border-b border-w-line px-4 py-3 sm:px-5 sm:py-3.5">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-aqua text-w-link">
                     <UserCircle size={18} weight="duotone" />
@@ -302,9 +241,29 @@ export function AvatarPickerModal({
                     </div>
                   </LayoutGroup>
                   <AnimatePresence mode="wait" initial={false}>
-                    <motion.span key={tab} {...SWAP_MOTION} className="truncate text-w-2xs text-w-muted">
-                      {tab === "presets" ? "Human portraits" : SUPPORTED_FORMATS}
-                    </motion.span>
+                    {tab === "presets" ? (
+                      <motion.button
+                        key="shuffle"
+                        {...SWAP_MOTION}
+                        type="button"
+                        onClick={() => setShuffle((n) => n + 1)}
+                        className={cn(BTN_SECONDARY_SM, "whitespace-nowrap")}
+                      >
+                        <ShuffleSimple size={14} weight="bold" />
+                        Shuffle
+                      </motion.button>
+                    ) : file ? (
+                      <motion.button
+                        key="replace"
+                        {...SWAP_MOTION}
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className={cn(BTN_SECONDARY_SM, "whitespace-nowrap")}
+                      >
+                        <UploadSimple size={14} weight="bold" />
+                        Replace
+                      </motion.button>
+                    ) : null}
                   </AnimatePresence>
                 </div>
 
@@ -317,46 +276,18 @@ export function AvatarPickerModal({
                       aria-hidden={tab !== "presets"}
                       className={cn("space-y-3.5 [grid-area:1/1]", tab !== "presets" && "pointer-events-none")}
                     >
-                        <div role="radiogroup" aria-label="First-party Loka avatars" className="grid grid-cols-3 gap-2 min-[380px]:grid-cols-4">
-                          {FIRST_PARTY_AVATARS.map((item) => {
-                            const picked = selectedPreset.id === item.id;
-                            const bg = picked ? backdrop : item.tint;
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                role="radio"
-                                aria-checked={picked}
-                                onClick={() => {
-                                  setSelectedPreset(item);
-                                  if (!customBackdrop) setBackdrop(item.tint);
-                                }}
-                                className={cn(
-                                  "group flex flex-col items-center gap-1.5 rounded-xl border-2 p-2 transition-[transform,translate,scale,rotate,border-color,background-color,box-shadow] duration-150 ease-w-press active:scale-95 motion-reduce:transform-none",
-                                  picked
-                                    ? "border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]"
-                                    : "border-w-line bg-w-field/60 hover:border-w-line2 hover:bg-w-card",
-                                  FOCUS,
-                                )}
-                              >
-                                <span
-                                  style={{ backgroundColor: bg }}
-                                  className="relative flex h-12 w-12 items-end justify-center overflow-hidden rounded-lg border-2 border-w-ink/80 p-1 transition-transform duration-150 group-hover:scale-[1.04] motion-reduce:transform-none"
-                                >
-                                  <PresetThumb preset={item} />
-                                  {picked && (
-                                    <span className="absolute right-0.5 top-0.5 grid h-4 w-4 place-items-center rounded bg-w-teal text-w-strong ring-1 ring-w-ink">
-                                      <Check size={10} weight="bold" />
-                                    </span>
-                                  )}
-                                </span>
-                                <span className={cn("w-full truncate text-center text-w-2xs font-semibold", picked ? "text-w-strong" : "text-w-muted")}>
-                                  {item.label}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
+                        <AvatarLattice
+                          presets={FIRST_PARTY_AVATARS}
+                          value={selectedPreset.id}
+                          tint={backdrop}
+                          shuffleSignal={shuffle}
+                          label="Loka avatars"
+                          boxClassName="h-44"
+                          onChange={(item) => {
+                            setSelectedPreset(item);
+                            if (!customBackdrop) setBackdrop(item.tint);
+                          }}
+                        />
 
                         <div className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-dashed border-w-line2 bg-w-sand/35 px-3 py-2.5">
                           <span className="mr-1 whitespace-nowrap text-w-xs font-semibold text-w-text2">Backdrop</span>
@@ -401,7 +332,23 @@ export function AvatarPickerModal({
                       animate={tab === "upload" ? PANEL_ON : PANEL_OFF}
                       inert={tab !== "upload"}
                       aria-hidden={tab !== "upload"}
-                      className={cn("flex min-h-66 flex-col [grid-area:1/1] @md/avatar:min-h-68", tab !== "upload" && "pointer-events-none")}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDraggingOver(true);
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDraggingOver(false);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDraggingOver(false);
+                        acceptFile(e.dataTransfer.files?.[0]);
+                      }}
+                      className={cn(
+                        "flex flex-col rounded-xl border-2 transition-[border-color,background-color] duration-200 ease-w-out [grid-area:1/1]",
+                        draggingOver ? "border-solid border-w-teal bg-w-aqua/50" : file ? "border-solid border-w-line2 bg-w-card/70" : "border-dashed border-w-line2 bg-w-card/70 hover:border-w-ink/40",
+                        tab !== "upload" && "pointer-events-none",
+                      )}
                     >
                         <input
                           ref={fileInputRef}
@@ -415,131 +362,27 @@ export function AvatarPickerModal({
                         />
                         <AnimatePresence mode="wait" initial={false}>
                           {!file || !fileUrl ? (
-                            <motion.div
-                              key="dropzone"
-                              {...SWAP_MOTION}
-                              onDragOver={(e) => {
-                                e.preventDefault();
-                                setDraggingOver(true);
-                              }}
-                              onDragLeave={() => setDraggingOver(false)}
-                              onDrop={(e) => {
-                                e.preventDefault();
-                                setDraggingOver(false);
-                                acceptFile(e.dataTransfer.files?.[0]);
-                              }}
-                              className={cn(
-                                "flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors duration-150",
-                                draggingOver ? "border-w-teal bg-w-aqua/50" : "border-w-line2 bg-w-card/70 hover:border-w-ink/50",
-                              )}
-                            >
-                              <span className="grid h-11 w-11 place-items-center rounded-xl border-2 border-w-ink bg-w-sand text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]">
-                                <UploadSimple size={20} weight="bold" />
+                            <motion.div key="dropzone" {...SWAP_MOTION} className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-5 text-center">
+                              <span
+                                className={cn(
+                                  "grid h-12 w-12 place-items-center rounded-xl border-2 border-w-ink shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,background-color,color] duration-200 ease-w-out motion-reduce:transform-none",
+                                  draggingOver ? "-translate-y-1 scale-110 bg-w-teal text-w-strong" : "bg-w-sand text-w-strong",
+                                )}
+                              >
+                                <UploadSimple size={22} weight="bold" />
                               </span>
                               <div className="space-y-0.5">
-                                <p className="text-w-sm font-semibold text-w-strong">Drop, paste or choose a picture</p>
-                                <p className="text-w-xs text-w-muted">Copy any image and press {PASTE_KEY} here. Crop before saving.</p>
+                                <p className="text-w-sm font-semibold text-w-strong">{draggingOver ? "Let go to use this picture" : "Drop a picture here"}</p>
+                                <p className="text-w-xs text-w-muted">or paste one with {PASTE_KEY}</p>
                               </div>
-                              <button type="button" onClick={() => fileInputRef.current?.click()} className={cn(BTN_SECONDARY, "whitespace-nowrap")}>
+                              <button type="button" onClick={() => fileInputRef.current?.click()} className={cn(BTN_SECONDARY_SM, "whitespace-nowrap")}>
                                 Choose picture
                               </button>
+                              <p className="text-w-2xs text-w-faint">{SUPPORTED_FORMATS}</p>
                             </motion.div>
                           ) : (
-                            <motion.div
-                              key="cropper"
-                              {...POPOVER_MOTION}
-                              className="flex flex-1 flex-col gap-4 rounded-xl border-2 border-w-line2 bg-w-card/70 p-4 @md/avatar:flex-row @md/avatar:items-stretch"
-                            >
-                              <div className="flex flex-col items-center gap-2.5">
-                                <div
-                                  onPointerDown={(e) => {
-                                    e.preventDefault();
-                                    e.currentTarget.setPointerCapture(e.pointerId);
-                                    setPanning({ x: e.clientX, y: e.clientY, startPanX: crop.panX, startPanY: crop.panY });
-                                  }}
-                                  onPointerMove={(e) => {
-                                    if (!panning) return;
-                                    const rect = e.currentTarget.getBoundingClientRect();
-                                    const dx = ((e.clientX - panning.x) / Math.max(80, rect.width)) * 2.2;
-                                    const dy = ((e.clientY - panning.y) / Math.max(80, rect.height)) * 2.2;
-                                    setCrop((cur) => ({
-                                      ...cur,
-                                      panX: Math.min(1, Math.max(-1, panning.startPanX + dx)),
-                                      panY: Math.min(1, Math.max(-1, panning.startPanY + dy)),
-                                    }));
-                                  }}
-                                  onPointerUp={() => setPanning(null)}
-                                  onPointerCancel={() => setPanning(null)}
-                                  className="relative flex h-40 w-40 shrink-0 cursor-grab items-center justify-center overflow-hidden rounded-xl border-2 border-w-ink bg-w-field shadow-[0_3px_0_rgb(var(--w-ink))] active:cursor-grabbing touch-none select-none @sm/avatar:h-44 @sm/avatar:w-44"
-                                >
-                                  <img
-                                    src={fileUrl}
-                                    alt="Avatar crop area"
-                                    draggable={false}
-                                    style={cropStageStyle}
-                                    className="pointer-events-none max-w-none select-none"
-                                  />
-                                  <span
-                                    aria-hidden
-                                    className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 rounded-[inherit] ring-1 ring-inset ring-white/25 [&>i:nth-child(3n+2)]:border-x [&>i:nth-child(n+4):nth-child(-n+6)]:border-y [&>i]:border-white/20"
-                                  >
-                                    <i />
-                                    <i />
-                                    <i />
-                                    <i />
-                                    <i />
-                                    <i />
-                                    <i />
-                                    <i />
-                                    <i />
-                                  </span>
-                                  <span className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-md border border-w-ink/50 bg-w-paper/90 px-1.5 py-0.5 text-[0.65rem] font-semibold text-w-strong shadow-xs">
-                                    <ArrowsOutCardinal size={11} weight="bold" />
-                                    Drag
-                                  </span>
-                                </div>
-                                <label className="w-40 space-y-1 @sm/avatar:w-44">
-                                  <span className="flex items-center justify-between text-w-xs font-medium text-w-text2">
-                                    <span className="flex items-center gap-1.5">
-                                      <MagnifyingGlassPlus size={14} weight="bold" />
-                                      Zoom
-                                    </span>
-                                    <span className="tabular-nums text-w-muted">{crop.zoom.toFixed(1)}x</span>
-                                  </span>
-                                  <input
-                                    type="range"
-                                    min={1}
-                                    max={3}
-                                    step={0.05}
-                                    value={crop.zoom}
-                                    onChange={(e) => setCrop((cur) => ({ ...cur, zoom: Number(e.target.value) }))}
-                                    className="w-full accent-w-teal"
-                                  />
-                                </label>
-                              </div>
-
-                              <div className="flex min-w-0 flex-1 flex-col items-center justify-between gap-3 @md/avatar:items-start">
-                                <div className="flex w-full flex-col items-center justify-center rounded-xl border-2 border-w-line bg-w-paper p-4">
-                                  <span className="mb-2.5 text-w-xs font-semibold text-w-strong">Preview</span>
-                                  <PlayerAvatar userId={me.id} name={me.name ?? me.email} preview={previewUrl} size="5.5rem" rounded="rounded-xl" />
-                                  <span className="mt-2 max-w-full truncate text-w-2xs font-medium text-w-muted">{file.name}</span>
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <button type="button" onClick={() => fileInputRef.current?.click()} className={cn(BTN_SECONDARY_SM, "whitespace-nowrap")}>
-                                    Replace image
-                                  </button>
-                                  {(crop.zoom !== 1 || crop.panX !== 0 || crop.panY !== 0) && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setCrop({ zoom: 1, panX: 0, panY: 0 })}
-                                      className={cn(BTN_SECONDARY_SM, "whitespace-nowrap")}
-                                    >
-                                      Center
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
+                            <motion.div key="cropper" {...POPOVER_MOTION} className="flex flex-1 flex-col p-3">
+                              <AvatarCropper src={fileUrl} crop={crop} onCrop={setCrop} className="flex-1" stageClassName="flex-1" />
                             </motion.div>
                           )}
                         </AnimatePresence>

@@ -598,21 +598,17 @@ impl Server {
         let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
 
         let (kind, script_spec, check_config) = if let Some(cmd) = check_command {
-            let cwd = match args
+            let session_dir = self
+                .store
+                .get_session(session_id)
+                .await?
+                .and_then(|s| s.working_dir)
+                .filter(|d| !d.trim().is_empty());
+            let requested = args
                 .get("working_dir")
                 .or_else(|| args.get("cwd"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(dir) => Some(dir.to_string()),
-                None => self
-                    .store
-                    .get_session(session_id)
-                    .await?
-                    .and_then(|s| s.working_dir)
-                    .filter(|d| !d.trim().is_empty()),
-            };
+                .and_then(Value::as_str);
+            let cwd = loka_shared::script_schedules::resolve_script_cwd(requested, session_dir.as_deref())?;
             let spec = ScriptSpec::validated(cmd, cwd.as_deref(), timeout_secs, Some(reason))?;
             (KIND_SCRIPT, Some(spec), None)
         } else {
@@ -975,4 +971,32 @@ mod tests {
         assert_eq!(a.fingerprint, b.fingerprint);
     }
 
+    #[test]
+    fn wait_working_dir_resolves_omitted_dot_repo_tail_and_relative_subpaths_and_rejects_traversal() {
+        use loka_shared::script_schedules::resolve_script_cwd;
+        let base = Some("tasks/0ae06d42-289e-42a8-9e10-0e83a8a008b6/world");
+        assert_eq!(resolve_script_cwd(None, base).unwrap().as_deref(), base);
+        assert_eq!(resolve_script_cwd(Some("   "), base).unwrap().as_deref(), base);
+        assert_eq!(resolve_script_cwd(Some("."), base).unwrap().as_deref(), base);
+        assert_eq!(resolve_script_cwd(Some("./"), base).unwrap().as_deref(), base);
+        assert_eq!(resolve_script_cwd(Some("world"), base).unwrap().as_deref(), base);
+        assert_eq!(
+            resolve_script_cwd(Some("scripts/check"), base).unwrap().as_deref(),
+            Some("tasks/0ae06d42-289e-42a8-9e10-0e83a8a008b6/world/scripts/check")
+        );
+        assert_eq!(
+            resolve_script_cwd(Some("./subdir"), base).unwrap().as_deref(),
+            Some("tasks/0ae06d42-289e-42a8-9e10-0e83a8a008b6/world/subdir")
+        );
+        assert_eq!(
+            resolve_script_cwd(Some("tasks/0ae06d42-289e-42a8-9e10-0e83a8a008b6/world"), base).unwrap().as_deref(),
+            base
+        );
+        assert_eq!(
+            resolve_script_cwd(Some("/abs/path"), base).unwrap().as_deref(),
+            Some("/abs/path")
+        );
+        assert!(resolve_script_cwd(Some("../escape"), base).is_err());
+        assert!(resolve_script_cwd(Some("sub/../../escape"), base).is_err());
+    }
 }

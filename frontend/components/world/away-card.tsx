@@ -142,7 +142,7 @@ export function AwayCard({ meId, agents, ready, hold, onAway, openRequest = 0 }:
   return (
     <AnimatePresence>
       {open && away && (
-        <motion.div key="away" {...SCRIM_MOTION} className={cn(SCRIM, "z-60 md:pb-6! md:pt-[calc(3.25rem+1.5rem)]!")} onPointerDown={(e) => e.target === e.currentTarget && close()}>
+        <motion.div key="away" {...SCRIM_MOTION} className={cn(SCRIM, "z-60 md:pb-6! md:pt-[calc(var(--shell-top,3.25rem)+1.5rem)]!")} onPointerDown={(e) => e.target === e.currentTarget && close()}>
           <motion.section {...MODAL_MOTION} role="dialog" aria-modal aria-labelledby="away-title" className={cn(MODAL, "@container/away flex max-h-[min(86vh,40rem)] max-w-xl flex-col overflow-hidden sm:max-w-2xl md:max-h-[min(calc(100dvh-6.25rem),40rem)]", split && "lg:max-w-[52rem]")}>
             <header className="flex shrink-0 items-start gap-3 px-4 pb-3 pt-4 @sm/away:px-5">
               <span aria-hidden className="mt-0.5 grid size-10 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-lemon text-w-strong shadow-[0_2px_0_rgb(var(--w-ink))]">

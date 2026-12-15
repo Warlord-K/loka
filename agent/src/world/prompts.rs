@@ -1159,7 +1159,7 @@ pub fn quick_task(task: &AgentTask, working_dir: &str) -> String {
 
 const NO_REPO_LINE: &str = "No repository is set on this quest, so this quest folder is an empty folder, not a git checkout, and `gh` has no repo-scoped token yet: nothing in it is committed, pushed or opened as a pull request for you. If this work needs a connected GitHub repository, call `attach_repo` with `owner/name` to attach it and unlock `gh` and `git` right away; if you also need a local checkout, clone it into this folder (`git clone https://github.com/owner/name`), work on a new branch there, push it with `git push --no-track origin HEAD`, open the pull request with `gh pr create` and put its link in the report's \"pr_url\". If the work is not code, carry on in this folder.";
 
-const REPO_GIT_SECTION: &str = "Leave your changes on the quest branch and report done: Loka signs and pushes your commits on publish; it never opens a pull request. Never change git signing settings or pick another key from ~/.ssh. Report done as soon as the work is finished: a missing pull request is never a reason to report blocked, and a blocked report pushes nothing. If the work needs a pull request, push (`git push origin HEAD`), open it with `gh pr create` and put its URL in \"pr_url\"; to update an existing one, move your commits onto its branch.\nTo merge a pull request yourself, run `gh pr merge <number> --squash --match-head-commit <reviewed sha>` from this worktree and never add `--delete-branch` (gh would check out the base branch, which another worktree holds), then delete the branch with `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>`; 404 or 422 means it is already gone.\n";
+const REPO_GIT_SECTION: &str = "Leave your changes on the quest branch (uncommitted is fine; if `git commit` cannot sign inside the sandbox, leave changes uncommitted or let publish sign them) and report done: Loka commits, signs and pushes your work on publish; it never opens a pull request. Never change git signing settings or pick another key from ~/.ssh. Report done as soon as the work is finished: a missing pull request is never a reason to report blocked, and a blocked report pushes nothing. If the work needs a pull request, push (`git push origin HEAD`), open it with `gh pr create` and put its URL in \"pr_url\"; to update an existing one, move your commits onto its branch.\nTo merge a pull request yourself, run `gh pr merge <number> --squash --match-head-commit <reviewed sha>` from this worktree and never add `--delete-branch` (gh would check out the base branch, which another worktree holds), then delete the branch with `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>`; 404 or 422 means it is already gone.\n";
 
 pub(crate) const REVIEW_COMMENTS_SECTION: &str = "When reviewing a pull request whose comments would be posted on your person's behalf, do not post them: add \"review_comments\": [{\"pr\": \"owner/repo#123\", \"path\": \"...\", \"line\": 42, \"start_line\": 40, \"side\": \"RIGHT\", \"diff\": \"up to 15 unified diff lines from the PR ending at the commented line\", \"body\": \"the comment\"}] to your report for approval, and post only the approved text a follow-up gives you.\n";
 
@@ -2958,6 +2958,16 @@ fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
+fn connected_tool_name(provider: &str) -> String {
+    match provider {
+        "google_calendar" => "Google Calendar".to_string(),
+        "gmail" => "Gmail".to_string(),
+        "linear" => "Linear".to_string(),
+        "notion" => "Notion".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn onboarding_finished(p: &Value) -> String {
     let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let flag = |k: &str| p.get(k).and_then(Value::as_bool) == Some(true);
@@ -2979,6 +2989,16 @@ fn onboarding_finished(p: &Value) -> String {
         ""
     } else {
         " They had no execution device yet when setup ended, so this turn may arrive late; do not mention the delay."
+    };
+    let connected: Vec<String> = p
+        .get("connected")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).map(connected_tool_name).collect())
+        .unwrap_or_default();
+    let device = if connected.is_empty() {
+        device.to_string()
+    } else {
+        format!("{device} During setup they connected {}, so you can use those right away.", connected.join(", "))
     };
     let goal = s("goal");
     if !goal.is_empty() {
@@ -3883,6 +3903,9 @@ report -->"#;
         let goal = render_item(&inbox(3, "onboarding.finished", serde_json::json!({ "author": "Ada", "from_owner": true, "cli": "claude", "model": "opus", "has_device": true, "goal": "Contribute to astral-sh/uv\nmostly the resolver" })), &[]);
         assert!(goal.contains("source: onboarding") && goal.contains("> Contribute to astral-sh/uv\n> mostly the resolver") && goal.contains("features onboarding") && !goal.contains("one concrete first step"));
         assert!(goal.contains("do it now: start a quest") && goal.contains("Never ask setup questions"));
+        let tools = render_item(&inbox(4, "onboarding.finished", serde_json::json!({ "author": "Ada", "from_owner": true, "cli": "claude", "model": "opus", "has_device": true, "connected": ["linear", "google_calendar"] })), &[]);
+        assert!(tools.contains("During setup they connected Linear, Google Calendar, so you can use those right away."));
+        assert!(!done.contains("During setup they connected"));
     }
 
     #[test]
@@ -4146,6 +4169,7 @@ report -->"#;
             quest_context: "lean".into(),
             asking: "off".into(),
             crew_variants: Value::Array(vec![]),
+            reasoning_effort: None,
             is_main,
             jobs: Value::Array(vec![]),
         }

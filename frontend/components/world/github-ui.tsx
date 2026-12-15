@@ -73,12 +73,12 @@ export function GithubSection() {
         <SettingsCard rows>
           <SettingsRow
             title="Read my GitHub notifications"
-            description="Your Mac checks about once a minute with its gh login. Nothing is marked read, and the token never leaves your Mac."
+            description="Checked about once a minute with your gh login."
             control={<Switch checked={settings.enabled} onChange={toggle} disabled={saving} label="Read my GitHub notifications" />}
           />
           <SettingsRow
             title="What agents get"
-            description="Review requests, mentions, comments, CI results and assignments on threads you take part in. Activity on a task's own pull request goes straight to that task."
+            description="Reviews, mentions, comments, CI and assignments."
           />
           {settings.last_item_at && (
             <SettingsRow title="Last delivery" control={<RelativeTime at={settings.last_item_at} className="text-w-xs text-w-muted" />} />

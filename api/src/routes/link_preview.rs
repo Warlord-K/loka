@@ -45,7 +45,15 @@ fn remember(url: &str, preview: Option<LinkPreview>) {
 }
 
 fn known_image(url: &str) -> bool {
-    PAGES.lock().map(|pages| pages.values().any(|(_, p)| p.as_ref().and_then(|p| p.image.as_deref()) == Some(url))).unwrap_or(false)
+    PAGES
+        .lock()
+        .map(|pages| {
+            pages.values().any(|(_, p)| {
+                p.as_ref()
+                    .is_some_and(|p| p.image.as_deref() == Some(url) || p.author_avatar.as_deref() == Some(url))
+            })
+        })
+        .unwrap_or(false)
 }
 
 pub async fn link_embed(Extension(_user): Extension<UserId>, Query(q): Query<LinkQuery>) -> Result<Json<LinkPreview>, StatusCode> {
@@ -55,7 +63,7 @@ pub async fn link_embed(Extension(_user): Extension<UserId>, Query(q): Query<Lin
     let preview = match cached(&q.url) {
         Some(hit) => hit,
         None => {
-            let fresh = link_preview::preview(&q.url).await.ok().filter(|p| p.title.is_some() || p.description.is_some() || p.image.is_some());
+            let fresh = link_preview::preview(&q.url).await.ok().filter(LinkPreview::has_content);
             remember(&q.url, fresh.clone());
             fresh
         }

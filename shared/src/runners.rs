@@ -270,7 +270,10 @@ fn serving(sql: &str) -> String {
     sql.replace("__SERVES__", &serves_sql("a", "w"))
         .replace("__HOME__", RUNS_HERE)
         .replace("__URGENT__", &crate::world::urgent_run_sql("q"))
+        .replace("__QUEUE_PRIORITY__", &crate::world::queue_priority_sql("q"))
         .replace("__QUEUE_PLACE__", &crate::world::queue_place_sql("q"))
+        .replace("__FOLLOWUP_READY_Q__", &crate::world::followup_ready_sql("q"))
+        .replace("__FOLLOWUP_READY_R__", &crate::world::followup_ready_sql("r"))
         .replace("__FOLDER_FREE_Q__", &crate::world::folder_free_sql("q", "s"))
         .replace("__FOLDER_FREE_R__", &crate::world::folder_free_sql("r", "s"))
         .replace("__NOT_PAUSED_Q__", &crate::world::quest_not_paused_sql("q", "s"))
@@ -369,6 +372,8 @@ pub struct AgentMove {
     pub model: String,
     pub summary: String,
     pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::world::explicit_null")]
+    pub reasoning_effort: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1421,6 +1426,7 @@ impl RunnerStore {
             model: request.model.clone(),
             summary: request.summary.clone(),
             by: None,
+            reasoning_effort: None,
         };
         self.move_agent(owner, agent_id, &target, false).await.map(|_| ())
     }
@@ -1667,8 +1673,26 @@ impl RunnerStore {
         .bind(agent_id)
         .execute(&mut *tx)
         .await?;
+        let effort_patch = match &target.reasoning_effort {
+            None => None,
+            Some(Value::Null) => Some(Value::Null),
+            Some(Value::String(raw)) => {
+                let trimmed = raw.trim().to_ascii_lowercase();
+                if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none") {
+                    Some(Value::Null)
+                } else if crate::backends::AGENT_REASONING_EFFORTS.contains(&trimmed.as_str()) {
+                    Some(Value::String(trimmed))
+                } else {
+                    None
+                }
+            }
+            Some(_) => None,
+        };
         sqlx::query(
             "UPDATE agent_profiles SET runner_id = $2, cli = $3, model = $4, pending_move = NULL,
+               reasoning_effort = CASE WHEN $5::jsonb IS NULL THEN reasoning_effort
+                                       WHEN $5::jsonb = 'null'::jsonb THEN NULL
+                                       ELSE $5::jsonb #>> '{}' END,
                status = 'idle', status_detail = NULL, updated_at = NOW()
              WHERE id = $1",
         )
@@ -1676,8 +1700,12 @@ impl RunnerStore {
         .bind(target.runner_id)
         .bind(cli)
         .bind(model)
+        .bind(&effort_patch)
         .execute(&mut *tx)
         .await?;
+        crate::world::clamp_agent_efforts_in(&mut tx, agent_id, cli, model)
+            .await
+            .map_err(HandoffRunnerError::Internal)?;
         let session_id = sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO agent_sessions
                (agent_id, role, backend, model, working_dir, usage_baseline, summary)
@@ -2172,14 +2200,16 @@ impl RunnerStore {
                 SELECT 1 FROM session_runs active
                 WHERE active.session_id = q.session_id AND active.status = 'running'
               )
-              AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
+              AND {followup_ready}
               AND (q.not_before IS NULL OR q.not_before <= NOW())
               AND {folder_free} AND {not_paused}
               AND (NOT {writes} OR pg_try_advisory_xact_lock({folder_lock}))
               AND (cardinality($1::text[]) = 0 OR q.kind = ANY($1))
-            ORDER BY {urgent} DESC, {place}
+            ORDER BY {urgent} DESC, {priority} ASC, {place}
             FOR UPDATE OF q, s SKIP LOCKED LIMIT 1",
+            followup_ready = crate::world::followup_ready_sql("q"),
             urgent = crate::world::urgent_run_sql("q"),
+            priority = crate::world::queue_priority_sql("q"),
             place = crate::world::queue_place_sql("q"),
             folder_free = crate::world::folder_free_sql("q", "s"),
             not_paused = crate::world::quest_not_paused_sql("q", "s"),
@@ -2410,12 +2440,12 @@ impl RunnerStore {
                  JOIN session_runs leased ON leased.id = lease.run_id
                  WHERE leased.session_id = q.session_id AND lease.status IN ('active', 'finishing')
                )
-               AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
-               AND (q.not_before IS NULL OR q.not_before <= NOW())
-               AND __FOLDER_FREE_Q__ AND __NOT_PAUSED_Q__
-               AND (cardinality($2::text[]) = 0 OR q.kind = ANY($2))
-             ORDER BY __URGENT__ DESC, __QUEUE_PLACE__
-             FOR UPDATE OF q, s SKIP LOCKED LIMIT 1"),
+              AND __FOLLOWUP_READY_Q__
+              AND (q.not_before IS NULL OR q.not_before <= NOW())
+              AND __FOLDER_FREE_Q__ AND __NOT_PAUSED_Q__
+              AND (cardinality($2::text[]) = 0 OR q.kind = ANY($2))
+            ORDER BY __URGENT__ DESC, __QUEUE_PRIORITY__ ASC, __QUEUE_PLACE__
+            FOR UPDATE OF q, s SKIP LOCKED LIMIT 1"),
         )
         .bind(runner_id)
         .bind(kinds)
@@ -3376,7 +3406,7 @@ impl RunnerStore {
                  AND (r.kind <> 'script' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'script_schedules')::boolean, FALSE)))
                 AND (r.kind <> 'check' OR (a.owner_user_id = w.owner_user_id AND COALESCE((w.capabilities->>'conditional_schedules')::boolean, FALSE)))
                  AND o.world_role IN ('read', 'write', 'admin') AND a.paused_reason IS NULL
-                 AND (r.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
+                AND __FOLLOWUP_READY_R__
                  AND NOT EXISTS (
                    SELECT 1 FROM session_runs active
                    WHERE active.session_id = r.session_id AND active.status = 'running')
@@ -4176,7 +4206,31 @@ mod tests {
             .unwrap();
 
         run("UPDATE session_runs SET kind = 'followup' WHERE id = $1").await;
-        assert!(!store.has_work(runner).await.unwrap(), "follow-ups need a CLI session");
+        assert!(
+            store.has_work(runner).await.unwrap(),
+            "follow-ups without a saved CLI session still wake when no task run is ahead of them"
+        );
+        let pending_task = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO session_runs (id, session_id, agent_id, kind, status, prompt, not_before)
+             VALUES ($1, $2, $3, 'task', 'queued', 'wait for initial task', NOW() + INTERVAL '1 hour')",
+        )
+        .bind(pending_task)
+        .bind(session_id)
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !store.has_work(runner).await.unwrap(),
+            "follow-ups wait while a task run on the same session is still queued"
+        );
+        assert!(store.claim_kinds(runner, &token("followup-waits"), &[]).await.unwrap().is_none());
+        sqlx::query("DELETE FROM session_runs WHERE id = $1")
+            .bind(pending_task)
+            .execute(&pool)
+            .await
+            .unwrap();
         run("UPDATE session_runs SET kind = 'quick' WHERE id = $1").await;
         assert!(!store.has_work(runner).await.unwrap(), "older apps never see quick chats they cannot run");
         assert!(store.claim_kinds(runner, &token("quick-old"), &[]).await.unwrap().is_none());
@@ -4662,6 +4716,7 @@ mod tests {
             model: "opus".into(),
             summary: "I remember everything.".into(),
             by: Some("Priya".into()),
+            reasoning_effort: Some(serde_json::json!("minimal")),
         };
         store.queue_move(agent_id, &to_mac).await.unwrap();
         store.apply_pending_move(agent_id).await.unwrap();
@@ -4676,14 +4731,16 @@ mod tests {
         store.apply_pending_move(agent_id).await.unwrap();
         assert!(!store.has_pending_move(agent_id).await.unwrap());
         assert_eq!(store.agent_runner(owner, agent_id).await.unwrap().map(|r| r.id), Some(mac.runner.id));
-        let (cli, model) = sqlx::query_as::<_, (String, String)>("SELECT cli, model FROM agent_profiles WHERE id = $1")
-            .bind(agent_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!((cli.as_str(), model.as_str()), ("claude", "opus"));
+        let (cli, model, effort) = sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT cli, model, reasoning_effort FROM agent_profiles WHERE id = $1",
+        )
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((cli.as_str(), model.as_str(), effort.as_deref()), ("claude", "opus", Some("low")));
 
-        let to_cloud = AgentMove { runner_id: None, cli: "codex".into(), ..to_mac.clone() };
+        let to_cloud = AgentMove { runner_id: None, cli: "codex".into(), reasoning_effort: Some(Value::Null), ..to_mac.clone() };
         assert!(matches!(
             store.move_agent(owner, agent_id, &to_cloud, false).await,
             Err(HandoffRunnerError::InvalidRequest(CLOUD_OFFLINE))
@@ -4697,6 +4754,12 @@ mod tests {
         assert!(store.cloud_online().await.unwrap());
         assert!(store.move_agent(owner, agent_id, &to_cloud, false).await.unwrap());
         drop(worker);
+        let cleared_effort: Option<String> = sqlx::query_scalar("SELECT reasoning_effort FROM agent_profiles WHERE id = $1")
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cleared_effort, None);
         assert!(store.agent_runner(owner, agent_id).await.unwrap().is_none());
         let (active_runner, summary) = sqlx::query_as::<_, (Option<Uuid>, Option<String>)>(
             "SELECT runner_id, summary FROM agent_sessions WHERE agent_id = $1 AND status = 'active' AND role = 'main'",
@@ -6580,4 +6643,133 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv()).await.unwrap().unwrap().payload().to_string()
     }
 
+    #[tokio::test]
+    async fn null_cli_followups_and_publish_priority_never_starve_on_runner_or_cloud() -> Result<()> {
+        let Some(db) = crate::test_db::connect_isolated_db_with_max(4).await? else { return Ok(()) };
+        let pool = db.pool().clone();
+        let owner = user(&pool).await;
+        let store = RunnerStore::new(pool.clone());
+        let runner = registration(&store, owner, "Priority Mac").await.runner.id;
+        sqlx::query(
+            "UPDATE world_runners
+             SET capabilities = jsonb_set(capabilities, '{script_schedules}', 'true'::jsonb)
+             WHERE id = $1",
+        )
+        .bind(runner)
+        .execute(&pool)
+        .await?;
+        let (agent, main_session, init_turn) = queued_run(&pool, owner, runner).await;
+        sqlx::query("UPDATE session_runs SET status = 'completed' WHERE id = $1").bind(init_turn).execute(&pool).await?;
+
+        let tag = Uuid::new_v4();
+        let mk_session = |role: &'static str, cli_id: Option<&'static str>, dir: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, working_dir)
+                     VALUES ($1, $2, 'omp', 'test-model', $3, $4) RETURNING id",
+                )
+                .bind(agent)
+                .bind(role)
+                .bind(cli_id)
+                .bind(dir)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let mk_run = |session: Uuid, kind: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt, created_at)
+                     VALUES ($1, $2, $3, 'queued', 'work', clock_timestamp()) RETURNING id",
+                )
+                .bind(session)
+                .bind(agent)
+                .bind(kind)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        let null_cli_session = mk_session("task", None, format!("tasks/{tag}-null/scratch")).await;
+        let queued_task = mk_run(null_cli_session, "task").await;
+        let waiting_followup = mk_run(null_cli_session, "followup").await;
+        let only_followup = ["followup".to_string()];
+        assert!(
+            store.claim_kinds(runner, &token("mcp-wait-task"), &only_followup).await?.is_none(),
+            "followup must still wait while an earlier task run is queued on the same session"
+        );
+        sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE id = $1")
+            .bind(queued_task)
+            .execute(&pool)
+            .await?;
+        assert!(store.has_work(runner).await?, "has_work must see followup with null cli_session_id once no task is queued");
+        let claimed_null = store
+            .claim_kinds(runner, &token("mcp-null-followup"), &only_followup)
+            .await?
+            .expect("followup with null cli_session_id must be claimed instead of deadlocking");
+        assert_eq!(claimed_null.run_id, waiting_followup);
+        sqlx::query("UPDATE session_runs SET status = 'completed', finished_at = NOW() WHERE id = $1").bind(waiting_followup).execute(&pool).await?;
+        sqlx::query("UPDATE runner_leases SET status = 'completed', finished_at = NOW() WHERE run_id = $1").bind(waiting_followup).execute(&pool).await?;
+
+        let s_task = mk_session("task", Some("c1"), format!("tasks/{tag}-t/world")).await;
+        let s_followup = mk_session("task", None, format!("tasks/{tag}-f/world")).await;
+        let s_script = mk_session("script", None, format!("agents/{agent}")).await;
+        let s_publish = mk_session("task", Some("c3"), format!("tasks/{tag}-p/world")).await;
+
+        let r_task = mk_run(s_task, "task").await;
+        let r_followup = mk_run(s_followup, "followup").await;
+        let r_turn = mk_run(main_session, "turn").await;
+        let r_script = mk_run(s_script, "script").await;
+        let r_publish = mk_run(s_publish, "publish").await;
+
+        let all_kinds = ["turn", "script", "publish", "followup", "task"].map(String::from);
+        let mut order = Vec::new();
+        for i in 0..5 {
+            let c = store
+                .claim_kinds(runner, &token(&format!("mcp-prio-{i}")), &all_kinds)
+                .await?
+                .expect("expected queued run");
+            order.push(c.run_id);
+        }
+        assert_eq!(
+            order,
+            vec![r_publish, r_script, r_turn, r_task, r_followup],
+            "publish -> script -> turn must preempt older queued tasks while work kinds stay FIFO"
+        );
+
+        let cloud_agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (owner_user_id, name, slug, persona, cli, model, status)
+             VALUES ($1, 'Cloud Null', $2, 'p', 'omp', 'test-model', 'idle') RETURNING id",
+        )
+        .bind(owner)
+        .bind(format!("cloud-null-{}", tag.simple()))
+        .fetch_one(&pool)
+        .await?;
+        let cloud_session: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, role, backend, model, cli_session_id, working_dir)
+             VALUES ($1, 'task', 'omp', 'test-model', NULL, $2) RETURNING id",
+        )
+        .bind(cloud_agent)
+        .bind(format!("tasks/{tag}-cloud/scratch"))
+        .fetch_one(&pool)
+        .await?;
+        let cloud_followup: Uuid = sqlx::query_scalar(
+            "INSERT INTO session_runs (session_id, agent_id, kind, status, prompt)
+             VALUES ($1, $2, 'followup', 'queued', 'resume') RETURNING id",
+        )
+        .bind(cloud_session)
+        .bind(cloud_agent)
+        .fetch_one(&pool)
+        .await?;
+        let claimed_cloud = store
+            .claim_cloud_kinds("cloud-worker", &only_followup)
+            .await?
+            .expect("cloud runner must also claim followup with null cli_session_id");
+        assert_eq!(claimed_cloud.run_id, cloud_followup);
+        Ok(())
+    }
 }

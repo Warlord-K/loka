@@ -11,6 +11,7 @@ use crate::world::{clone_run, AgentSession, NewEvent, RunClone, WorldAgent, Worl
 
 pub const RESERVE_PERCENT: i64 = 15;
 pub const RESERVE_MIN_TOKENS: i64 = 16_384;
+pub const OMP_LARGE_WINDOW_COMPACT_TOKENS: i64 = 250_000;
 pub const RECOVERY_CAUSE: &str = "context_recovery";
 pub const RECOVERY_CAUSES: [&str; 2] = [RECOVERY_CAUSE, FRESH_RETRY_CAUSE];
 pub const RESUMED_KINDS: [&str; 4] = ["followup", "review", "quick", "direct"];
@@ -38,13 +39,31 @@ pub fn fixed_limit() -> Option<i64> {
     std::env::var("WORLD_COMPACT_TOKENS").ok().and_then(|raw| raw.trim().parse::<i64>().ok())
 }
 
+pub fn omp_compact_cap() -> i64 {
+    std::env::var("WORLD_OMP_COMPACT_TOKENS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|tokens| *tokens > 0)
+        .unwrap_or(OMP_LARGE_WINDOW_COMPACT_TOKENS)
+}
+
 pub fn budget_with(window: Option<i64>, fixed: Option<i64>) -> i64 {
     let natural = window.map_or(FORK_LIMIT_FALLBACK, |tokens| tokens - reserve(tokens));
     fixed.filter(|fixed| *fixed > 0 && *fixed < natural).unwrap_or(natural)
 }
 
+pub fn budget_for_with(cli: &str, window: Option<i64>, fixed: Option<i64>, omp_cap: Option<i64>) -> i64 {
+    let base = budget_with(window, fixed);
+    if cli == "omp" && fixed.is_none() {
+        if let Some(cap) = omp_cap.filter(|cap| *cap > 0) {
+            return base.min(cap);
+        }
+    }
+    base
+}
+
 pub fn budget(cli: &str, model: &str) -> i64 {
-    budget_with(window(cli, model), fixed_limit())
+    budget_for_with(cli, window(cli, model), fixed_limit(), Some(omp_compact_cap()))
 }
 
 pub fn request_budget_with(kind: &str, window: Option<i64>, fixed: Option<i64>) -> i64 {
@@ -54,6 +73,16 @@ pub fn request_budget_with(kind: &str, window: Option<i64>, fixed: Option<i64>) 
     } else {
         budget
     }
+}
+
+pub fn request_budget_for_with(cli: &str, kind: &str, window: Option<i64>, fixed: Option<i64>, omp_cap: Option<i64>) -> i64 {
+    let base = request_budget_with(kind, window, fixed);
+    if cli == "omp" && fixed.is_none() {
+        if let Some(cap) = omp_cap.filter(|cap| *cap > 0) {
+            return base.min(cap);
+        }
+    }
+    base
 }
 
 pub fn main_compact_limit(cli: &str, model: &str) -> Option<i64> {
@@ -582,7 +611,7 @@ impl WorldStore {
         let measured = self.measure_session(&session, run.id).await?;
         let need = need(measured.used, run.prompt.len() as i64);
         let model_window = window(&session.backend, &session.model);
-        let budget = request_budget_with(&run.kind, model_window, fixed_limit());
+        let budget = request_budget_for_with(&session.backend, &run.kind, model_window, fixed_limit(), Some(omp_compact_cap()));
         let native = compact_unsupported(&session.backend).is_none();
         let trigger = self.budget_handoff_trigger(&session, &run).await?;
         let is_persistent_attempt = run.nudge.as_deref() == Some(crate::persistent_reasoning::PERSISTENT_ATTEMPT_NUDGE);
@@ -595,6 +624,8 @@ impl WorldStore {
                         threshold_pct: crate::persistent_reasoning::PERSISTENT_CONTEXT_ROTATE_PCT,
                     }),
                 )
+            } else if need >= budget {
+                (RequestPlan::Checkpoint, Some(HandoffReason::Context))
             } else if let Some(reason) = trigger.as_ref().and_then(BudgetHandoffTrigger::reason) {
                 (RequestPlan::Checkpoint, Some(reason))
             } else {
@@ -1250,6 +1281,15 @@ mod tests {
         assert_eq!(request_budget_with("review", Some(200_000), None), 170_000);
         assert_eq!(request_budget_with("followup", Some(200_000), Some(100_000)), 100_000, "a smaller fixed limit still wins");
         assert_eq!(request_budget_with("followup", None, None), FORK_LIMIT_FALLBACK);
+    }
+
+    #[test]
+    fn omp_large_windows_cap_proactive_compaction_budget_before_stall_territory() {
+        assert_eq!(budget_for_with("omp", Some(1_048_576), None, Some(OMP_LARGE_WINDOW_COMPACT_TOKENS)), 250_000);
+        assert_eq!(request_budget_for_with("omp", "followup", Some(1_048_576), None, Some(OMP_LARGE_WINDOW_COMPACT_TOKENS)), 250_000);
+        assert_eq!(budget_for_with("omp", Some(200_000), None, Some(OMP_LARGE_WINDOW_COMPACT_TOKENS)), 170_000);
+        assert_eq!(budget_for_with("claude", Some(1_000_000), None, Some(OMP_LARGE_WINDOW_COMPACT_TOKENS)), 850_000);
+        assert_eq!(budget_for_with("omp", Some(1_048_576), Some(400_000), Some(OMP_LARGE_WINDOW_COMPACT_TOKENS)), 400_000);
     }
 
     #[test]

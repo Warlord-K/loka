@@ -83,7 +83,7 @@ export function MilestoneList({
                   {hasNext && (
                     <span
                       aria-hidden
-                      className={cn("absolute bottom-0 left-[0.6875rem] top-3.5 w-0.5", done ? "bg-w-ok/50" : active ? "bg-w-teal/55" : "bg-w-line2")}
+                      className={cn("absolute bottom-0 left-[0.6875rem] top-3.5 w-0.5", done ? "bg-w-ok/50" : active ? "bg-w-warn/55" : "bg-w-line2")}
                     />
                   )}
                   {merge ? (
@@ -111,7 +111,7 @@ export function MilestoneList({
                         done
                           ? "border-w-ok bg-w-mint text-w-ok"
                           : active
-                            ? "border-w-teal bg-w-aqua/70"
+                            ? "border-w-warn bg-w-lemon/70"
                             : "border-w-line2 bg-w-card hover:border-w-ink hover:bg-w-sand",
                       )}
                     >
@@ -129,7 +129,7 @@ export function MilestoneList({
                     active
                       ? merge
                         ? "border-dashed border-w-warn/70 bg-w-lemon/45"
-                        : "border-w-teal/45 bg-w-aqua/25"
+                        : "border-w-warn/45 bg-w-lemon/30"
                       : merge && !done
                         ? "border-dashed border-w-warn/45 bg-w-lemon/20"
                         : "border-transparent hover:bg-w-sand/35",

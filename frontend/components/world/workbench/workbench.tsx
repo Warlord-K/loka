@@ -832,29 +832,29 @@ export function Workbench({
   const live = !!session?.running || liveJobs.length > 0;
   const dirtyCount = dirty.length;
 
-  const chromeBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-term-dim transition-opacity duration-150 hover:bg-w-term-raise hover:text-w-term-text pointer-coarse:h-9 pointer-coarse:w-9";
+  const chromeBtn = "grid size-8 shrink-0 place-items-center rounded-md text-w-term-dim transition-colors duration-150 hover:bg-w-term-raise hover:text-w-term-text touch:size-10";
   const header = (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-w-term-line bg-w-term-bar pl-2 pr-1.5 text-w-term-text">
+    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-w-term-line bg-w-term-bar px-2 text-w-term-text">
       {inline ? (
         <button type="button" aria-label="Back to folders" onClick={attemptClose} className={chromeBtn}>
           <ArrowLeft size={15} weight="bold" />
         </button>
       ) : (
-        <span className="grid h-7 w-7 shrink-0 place-items-center text-w-term-cursor">
+        <span className="grid size-8 shrink-0 place-items-center text-w-term-cursor">
           <FolderOpen size={15} weight="bold" />
         </span>
       )}
       {!inline && <span className={cn(PIXEL, "hidden shrink-0 text-w-md sm:inline")}>Folders</span>}
       {session && (
-        <span className="flex min-w-0 items-center gap-1.5 text-w-sm">
-          {agent && <AgentFace agent={agent} size={16} />}
+        <span className="ml-1 flex min-w-0 items-center gap-1.5 text-w-sm">
+          {agent && <AgentFace agent={agent} size={18} />}
           <span className="min-w-0 truncate font-semibold text-w-term-text">{sessionTitle(session, agent?.name)}</span>
           {agent && <span className="hidden shrink-0 truncate text-w-term-dim @lg/bench:inline">{agent.name}</span>}
         </span>
       )}
       <span className="flex-1" />
       {wkey && (
-        <button type="button" onClick={() => setQuick("files")} className="hidden h-7 min-w-0 items-center gap-2 rounded-md border border-w-term-line bg-w-term-bg/60 px-2.5 text-w-xs text-w-term-dim hover:border-w-term-dim hover:text-w-term-text @2xl/bench:flex">
+        <button type="button" onClick={() => setQuick("files")} className="mr-1 hidden h-8 min-w-0 items-center gap-2 rounded-md border border-w-term-line bg-w-term-bg/60 px-2.5 text-w-xs text-w-term-dim transition-colors hover:border-w-term-dim hover:text-w-term-text @2xl/bench:flex">
           <MagnifyingGlass size={12} weight="bold" className="shrink-0" />
           <span className="truncate">Go to file</span>
           <kbd className="ml-3 shrink-0 font-mono text-w-3xs">⌘P</kbd>
@@ -1054,7 +1054,7 @@ export function Workbench({
                           <span className="truncate">{extra?.running ? <Shimmer>{label}</Shimmer> : label}</span>
                         </button>
                         {extra && (
-                          <button type="button" aria-label={`Close ${label}`} onClick={() => closeTab(extra.id)} className="mr-1 grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted hover:bg-w-paper hover:text-w-text">
+                          <button type="button" aria-label={`Close ${label}`} onClick={() => closeTab(extra.id)} className="mr-1 grid h-5 w-5 shrink-0 place-items-center rounded text-w-muted hover:bg-w-paper hover:text-w-text touch:h-7 touch:w-7">
                             <X size={10} weight="bold" />
                           </button>
                         )}

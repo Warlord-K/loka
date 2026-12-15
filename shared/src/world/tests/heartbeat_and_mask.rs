@@ -333,12 +333,35 @@ mod mask_tests {
     fn masks_secrets_in_args_and_urls() {
         let masked = entry(json!({
             "command": "npx",
-            "args": ["-y", "@scope/server", "--token=abc123", "lin_api_9f8e7d6c5b4a3f2e1d0c", "${secret:KEY}", "/usr/local/bin/tool"],
+            "args": [
+                "-y",
+                "@scope/server",
+                "--token=abc123",
+                "DEEPSEEK_KEY=abc123xyz",
+                "lin_api_9f8e7d6c5b4a3f2e1d0c",
+                "${secret:KEY}",
+                "/usr/local/bin/tool",
+                "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-dev-abcdEFGH12345678",
+            ],
         }))
         .masked();
-        assert_eq!(masked.definition["args"], json!(["-y", "@scope/server", "--token=***", "***", "${secret:KEY}", "/usr/local/bin/tool"]));
+        assert_eq!(
+            masked.definition["args"],
+            json!([
+                "-y",
+                "@scope/server",
+                "--token=***",
+                "DEEPSEEK_KEY=***",
+                "***",
+                "${secret:KEY}",
+                "/usr/local/bin/tool",
+                "https://mcp.tavily.com/mcp/?tavilyApiKey=***",
+            ])
+        );
         let masked = entry(json!({"type": "http", "url": "https://user:pw@mcp.example.com/sse?api_key=s3cr3t&mode=x"})).masked();
         assert_eq!(masked.definition["url"], "https://***@mcp.example.com/sse?api_key=***&mode=***");
+        let tavily = entry(json!({"type": "http", "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-dev-abcdEFGH12345678"})).masked();
+        assert_eq!(tavily.definition["url"], "https://mcp.tavily.com/mcp/?tavilyApiKey=***");
         let plain = entry(json!({"type": "http", "url": "https://mcp.example.com/sse"})).masked();
         assert_eq!(plain.definition["url"], "https://mcp.example.com/sse");
     }
@@ -347,10 +370,156 @@ mod mask_tests {
     fn only_reference_based_servers_are_keyless() {
         assert!(keyless_definition(&json!({"command": "slack", "env": {"TOKEN": "${secret:SLACK_TOKEN}"}})));
         assert!(keyless_definition(&json!({"command": "npx", "args": ["-y", "@scope/server"]})));
+        assert!(keyless_definition(&json!({"type": "http", "url": "https://x.dev/sse?api_key=${secret:MCP_KEY}"})));
         assert!(!keyless_definition(&json!({"command": "slack", "env": {"TOKEN": "xoxb-123"}})));
         assert!(!keyless_definition(&json!({"command": "npx", "args": ["--token=abc123"]})));
+        assert!(!keyless_definition(&json!({"command": "npx", "args": ["DEEPSEEK_KEY=abc123xyz"]})));
+        assert!(!keyless_definition(&json!({"command": "npx", "args": ["STRIPE_KEY=hunter2hunter"]})));
         assert!(!keyless_definition(&json!({"type": "http", "url": "https://x.dev/sse?key=abc"})));
+        assert!(!keyless_definition(&json!({"type": "http", "url": "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-dev-abcdEFGH12345678"})));
+        assert!(!keyless_definition(&json!({"type": "http", "url": "https://mcp.exa.ai/mcp?exaApiKey=a1b2c3d4-e5f6"})));
+        assert!(!keyless_definition(&json!({"type": "http", "url": "https://x.dev/sse?k=Zx81hs72Jd"})));
+        assert!(!keyless_definition(&json!({"type": "http", "url": "https://x.dev/sse?mode=sse"})));
+        assert!(!keyless_definition(&json!({"type": "http", "url": "https://user:pw@x.dev/sse"})));
         assert!(!keyless_definition(&json!({"command": "x", "env": {"T": "pre-${secret:A}"}})));
+    }
+
+    #[test]
+    fn looks_secret_catches_real_assignments_and_allows_prose() {
+        for secret in [
+            "API_KEY=abc123def456",
+            "DEEPSEEK_KEY=abc123xyz",
+            "STRIPE_KEY=hunter2hunter",
+            "STRIPEKEY=hunter2hunter",
+            "deepseekKey: abc123xyz",
+            "tavilyApiKey=tvly-dev-abcdEFGH12345678",
+            "export TOKEN=xyz987654",
+            "password: \"hunter2\"",
+            "password: hunter2",
+            "\"secret\": \"s3cr3t-value\"",
+            "\"apiKey\": \"sk-1234567890abcdef\"",
+            "--token=abc123",
+            "--api-key=my-secret-value",
+            "--stripe-key=hunter2hunter",
+            "Authorization: Bearer abc123",
+            "curl -H 'Authorization: Bearer my-real-token-123' https://api.prod.internal",
+            "curl -H 'X-Api-Key: my-literal-key' https://api.prod.internal",
+            "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+            "FOO=1 API_KEY=s3cr3t123",
+            "A=${secret:OK} API_KEY=real_secret_123",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "lin_api_9f8e7d6c5b4a3f2e1d0c",
+            "ghp_1234567890abcdefghij",
+            "https://user:pw@db.internal:5432/app",
+            "https://api.internal/hook?access_token=abc123",
+            "https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-dev-abcdEFGH12345678",
+            "https://mcp.exa.ai/mcp?exaApiKey=a1b2c3d4-e5f6",
+            "https://x.dev/sse?k=Zx81hs72Jd",
+        ] {
+            assert!(looks_secret(secret), "expected secret: {secret}");
+        }
+
+        for benign in [
+            "Secrets: hardcoded keys or tokens in the diff.",
+            "Crypto and secrets: secure random, constant-time compare, no hardcoded keys.",
+            "Pre-open reviews: required for risky PRs (auth, secrets, IAM, payments, data, migrations).",
+            "- **Secrets**: never commit .pem, .key, or literal API keys.",
+            "Bearer token: pass it in the Authorization header.",
+            "Key: value",
+            "Token: optional",
+            "Password: required.",
+            "Check task 8c8edd1a-384e-4f76-8fab-3de23506dd90",
+            "8c8edd1a-384e-4f76-8fab-3de23506dd90",
+            "3cd230f2245e8016a17c001c525c47c7",
+            "claude-sonnet-4-5-20250929",
+            "API_KEY=${secret:API_KEY}",
+            "DEEPSEEK_KEY=${secret:DEEPSEEK_KEY}",
+            "Authorization: Bearer ${secret:API_TOKEN}",
+            "password: \"${secret:DB_PASS}\"",
+            "API_KEY=$MY_API_KEY",
+            "password: <your-password>",
+            "sort_key: ascending",
+            "primary_key: id",
+            "keyboard: qwerty",
+            "author: Ada",
+            "path: /usr/bin",
+            "https://app.slack.com/archives/C01234567/p1700000000000100?thread_ts=1700000000.000100&cid=C01234567",
+            "https://www.notion.so/My-Page-3cd230f2245e8016a17c001c525c47c7?d=3cd230f2245e8016a17c001c525c47c7",
+        ] {
+            assert!(!looks_secret(benign), "false positive on: {benign}");
+        }
+    }
+
+    #[test]
+    fn mask_prose_url_masks_credentials_sensitive_and_opaque_params_only() {
+        let slack = "https://app.slack.com/archives/C01234567/p1700000000000100?thread_ts=1700000000.000100&cid=C01234567";
+        assert_eq!(mask_prose_url(slack), slack);
+        let notion = "https://www.notion.so/My-Page?d=3cd230f2245e8016a17c001c525c47c7#block";
+        assert_eq!(mask_prose_url(notion), notion);
+        let nav = "https://example.com/docs?page=2&tab=api&ref=home&version=v1.2";
+        assert_eq!(mask_prose_url(nav), nav);
+        let secret_ref = "https://mcp.example.com/sse?api_key=${secret:MCP_KEY}&mode=sse";
+        assert_eq!(mask_prose_url(secret_ref), secret_ref);
+
+        for param in [
+            "token",
+            "access_token",
+            "id_token",
+            "refresh_token",
+            "api_key",
+            "apikey",
+            "tavilyApiKey",
+            "exaApiKey",
+            "authToken",
+            "clientSecret",
+            "key",
+            "secret",
+            "client_secret",
+            "sig",
+            "signature",
+            "auth",
+            "authorization",
+            "password",
+            "passwd",
+            "pwd",
+            "jwt",
+            "session",
+            "cookie",
+            "pat",
+            "bearer",
+            "credential",
+            "private_key",
+            "x-amz-signature",
+            "x-amz-credential",
+            "x-amz-security-token",
+        ] {
+            let url = format!("https://api.example.com/v1?page=1&{param}=secretval&tab=a#frag");
+            assert_eq!(mask_prose_url(&url), format!("https://api.example.com/v1?page=1&{param}=***&tab=a#frag"), "param {param} must be masked");
+        }
+        assert_eq!(
+            mask_prose_url("https://mcp.tavily.com/mcp/?tavilyApiKey=tvly-dev-abcdEFGH12345678"),
+            "https://mcp.tavily.com/mcp/?tavilyApiKey=***"
+        );
+        assert_eq!(
+            mask_prose_url("https://mcp.exa.ai/mcp?exaApiKey=a1b2c3d4-e5f6"),
+            "https://mcp.exa.ai/mcp?exaApiKey=***"
+        );
+        assert_eq!(
+            mask_prose_url("https://x.dev/sse?k=Zx81hs72Jd"),
+            "https://x.dev/sse?k=***"
+        );
+        assert_eq!(
+            mask_prose_url("https://api.example.com/v1?d=sk-1234567890abcdefghij&page=1"),
+            "https://api.example.com/v1?d=***&page=1"
+        );
+        assert_eq!(
+            mask_prose_url("https://api.example.com/v1?d=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"),
+            "https://api.example.com/v1?d=***"
+        );
+        assert_eq!(
+            mask_prose_url("https://user:pass@api.example.com/v1?page=2"),
+            "https://***@api.example.com/v1?page=2"
+        );
     }
 
     #[test]

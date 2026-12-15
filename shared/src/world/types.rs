@@ -89,6 +89,9 @@ pub struct WorldAgent {
     #[sqlx(default)]
     #[serde(default)]
     pub crew_variants: Value,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub is_main: bool,
     pub jobs: Value,
 }
@@ -594,6 +597,32 @@ pub fn queue_place_sql(alias: &str) -> String {
 
 pub fn urgent_run_sql(alias: &str) -> String {
     format!("EXISTS (SELECT 1 FROM agent_tasks ut WHERE ut.id = {alias}.task_id AND ut.pace = 'urgent')")
+}
+pub fn queue_priority_sql(alias: &str) -> String {
+    format!(
+        "CASE {alias}.kind
+           WHEN 'publish' THEN 0
+           WHEN 'action' THEN 1
+           WHEN 'script' THEN 1
+           WHEN 'check' THEN 1
+           WHEN 'turn' THEN 2
+           WHEN 'aside' THEN 2
+           WHEN 'direct' THEN 2
+           WHEN 'quick' THEN 2
+           ELSE 3
+         END"
+    )
+}
+
+pub fn followup_ready_sql(run: &str) -> String {
+    format!(
+        "({run}.kind <> 'followup' OR NOT EXISTS (
+           SELECT 1 FROM session_runs prior
+           WHERE prior.session_id = {run}.session_id
+             AND prior.kind = 'task'
+             AND prior.status = 'queued'
+         ))"
+    )
 }
 
 pub(super) const WRITER_KINDS_SQL: &str = "('task', 'followup', 'publish')";
@@ -1327,6 +1356,8 @@ pub struct AgentUpdate {
     pub asking: Option<String>,
     #[serde(default)]
     pub crew_variants: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "explicit_null")]
+    pub reasoning_effort: Option<Value>,
 }
 
 pub const HANDOFF_RECENT_QUESTS: i64 = 10;
@@ -1386,7 +1417,7 @@ impl From<sqlx::Error> for RenameHandleError {
     }
 }
 
-pub(super) fn explicit_null<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+pub(crate) fn explicit_null<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
     Ok(Some(Value::deserialize(d)?))
 }
 

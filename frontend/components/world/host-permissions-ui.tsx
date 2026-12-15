@@ -127,7 +127,7 @@ export function HostPermissionsPanel({ ownerId, agents, teams }: { ownerId: stri
           ))}
         </ul>
       )}
-      <InfoNote>Allowed commands run on your Mac outside the sandbox for Claude tasks, as plain programs with any arguments, never through a shell. Allowing a program trusts it with your Mac, since tools like git, make, npm and docker can run code from the project. Containers may only mount the task folder, its temp folder or the agent&apos;s outputs folder, and Docker commands beyond everyday ones like run, ps and logs need a permission that names them, like docker compose. Folders become writable for every CLI from the task&apos;s next run. Every agent also has its own outputs folder in ~/Loka/outputs that is never cleaned up.</InfoNote>
+      <InfoNote>Allowing a program trusts it with your Mac. Tools like git, npm and docker can run code from the project.</InfoNote>
       {error && <p role="alert" className="text-w-xs text-w-danger">{error}</p>}
     </div>
   );

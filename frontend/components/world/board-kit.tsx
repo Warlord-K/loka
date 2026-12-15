@@ -11,13 +11,12 @@ type ColumnProps = {
   icon?: React.ReactNode;
   over?: boolean;
   empty?: React.ReactNode;
-  fill?: boolean;
   className?: string;
   children?: React.ReactNode;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, "children" | "className">;
 
 export const BoardColumn = forwardRef<HTMLDivElement, ColumnProps>(function BoardColumn(
-  { label, count, icon, over = false, empty, fill = false, className, children, ...rest },
+  { label, count, icon, over = false, empty, className, children, ...rest },
   ref,
 ) {
   return (
@@ -26,15 +25,15 @@ export const BoardColumn = forwardRef<HTMLDivElement, ColumnProps>(function Boar
       aria-label={`${label}, ${count}`}
       {...rest}
       className={cn(
-        "flex max-h-full min-h-0 snap-start flex-col self-start rounded-lg",
+        "flex max-h-full min-h-0 snap-start flex-col self-stretch rounded-lg",
         LIFT,
-        fill ? "w-[min(17rem,80vw)] shrink-0 @4xl/board:w-auto @4xl/board:min-w-44 @4xl/board:flex-1 @4xl/board:basis-0" : "w-[min(17rem,80vw)] shrink-0",
+        "w-68 shrink-0",
         EASE,
         over ? "border-w-teal bg-w-aqua/40 shadow-[0_3px_0_rgb(var(--w-teal))]" : "bg-w-sand/25",
         className,
       )}
     >
-      <header className="flex h-10 items-center gap-2 border-b-2 border-w-line/70 px-3">
+      <header className="flex h-10 shrink-0 items-center gap-2 border-b border-w-line px-3">
         {icon}
         <h3 className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">{label}</h3>
         <span className={COUNT}>{count}</span>

@@ -1110,6 +1110,7 @@ export function FeedsSection({ agentId, agentName, canChange, focusId }: { agent
               icon={Rss}
               title="Feeds will live here"
               description="An RSS feed or webhook wakes this agent automatically when something new arrives."
+              docs={{ slug: "automation", label: "How feeds work" }}
               action={
                 !making && canChange ? (
                   <button type="button" onClick={() => setMaking(true)} className={BTN_PRIMARY}>
@@ -1367,7 +1368,7 @@ function HeartbeatPanel({ agentId, agentName, beat, onChanged, focused }: { agen
   return (
     <SettingsGroup
       title="Heartbeat"
-      description={`${agentName} checks this list on a timer and only speaks up when something needs you.`}
+      description={`${agentName} checks this list on a timer and speaks up when needed.`}
       action={
         beat && (
           <div className="flex shrink-0 items-center gap-2">
@@ -1857,7 +1858,7 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
 
         <SettingsGroup
           title="Schedules and checks"
-          description={`Schedules wake ${agentName} on time. Script, HTTP and Tool / MCP checks run with 0 AI turns and only wake ${agentName} when a condition matches.`}
+          description={`Wake ${agentName} on time, or only when a check matches.`}
           action={
             (routines.length > 0 || adding) && (
               <button
@@ -2090,7 +2091,8 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                 size="lg"
                 icon={CalendarBlank}
                 title="Schedules and checks will live here"
-                description="Add a schedule, or a zero-AI script, HTTP, or tool check that only wakes the agent when a condition matches."
+                description="Have this agent check in on its own, like every weekday at 9."
+                docs={{ slug: "automation", label: "How schedules work" }}
                 action={
                   !adding ? (
                     <button type="button" onClick={() => setAdding(true)} className={BTN_PRIMARY}>
@@ -2471,7 +2473,7 @@ export function UsageSection({ agent, canChange, onUpdated }: { agent: WorldAgen
                   </button>
                 </div>
                 <InfoNote>
-                  Every CLI counts. Dollars are API list prices: Claude, omp and OpenCode report them, Cursor and Codex are priced from public lists. With a Claude or ChatGPT plan you pay the plan, not these dollars, but the budget still counts them. Tokens are new input plus output, and also cover models with no known price. {agentName} warns you at 80%, and at 100% its running work stops and it pauses until 00:00 UTC.
+                  Dollars are API list prices. {agentName} warns you at 80% and pauses at 100% until 00:00 UTC.
                 </InfoNote>
                 {budgetError && <p role="alert" className="text-w-xs font-medium text-w-danger">{budgetError}</p>}
               </form>
@@ -2619,6 +2621,7 @@ export function KitSection({ agentId, agentName, canInstall, focus }: { agentId:
                 icon={Plugs}
                 title="This agent's tools will live here"
                 description="Browse the catalog or install an MCP server to give it new tools."
+                docs={{ slug: "kit", label: "About tools and skills" }}
                 action={
                   <button type="button" onClick={() => setView("catalog")} className={BTN_SECONDARY_SM}>
                     Browse catalog

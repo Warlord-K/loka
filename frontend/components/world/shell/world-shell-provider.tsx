@@ -10,6 +10,7 @@ import {
   centerTabsCount,
   closeTab,
   isViewId,
+  VIEW_LABELS,
   MAIN_TAB,
   makeTab,
   makeViewTab,
@@ -262,7 +263,7 @@ function useWorldShellValue({
           const at = paneOf(c, agentTab);
           return at < 0 ? c : showTab(c, at, agentTab);
         });
-        if (centerColumns(companion).flat().length > 1 || companion.panes[existing]?.active === agentTab) hintPane(existing);
+        if (centerColumns(companion).flat().length > 1) hintPane(existing);
         return;
       }
       if (nav.dialog?.kind === "resident" && nav.dialog.id === id && !nav.reports && !nav.listsOpen && !nav.terminalFront) return;
@@ -521,11 +522,14 @@ function useWorldShellValue({
     if (!focusedCenterTab) return null;
     if (focusedCenterTab.kind === "main") return liveTitles[MAIN_TAB] ?? (nav.questRoomInMain ? "Task" : null);
     if (focusedCenterTab.kind === "terminal" && nav.terminalCount > 1) return `${nav.terminalCount} terminals`;
-    return liveTitles[focusedCenterTab.key] ?? tabLabel(focusedCenterTab);
+    const name = liveTitles[focusedCenterTab.key] ?? tabLabel(focusedCenterTab);
+    if (focusedCenterTab.kind !== "view" || !isViewId(focusedCenterTab.id)) return name;
+    const section = VIEW_LABELS[focusedCenterTab.id];
+    return name && name !== section && focusedCenterTab.id !== "home" ? `${section} \u203a ${name}` : section;
   })();
   const titleName = !nav.windowOpen && !nav.workbench && !tabName ? null : tabName ?? windowName;
   useEffect(() => {
-    const base = titleName ? `${titleName} - Loka` : "Loka";
+    const base = titleName ?? "Loka";
     const wanted = data.titleUnread > 0 ? `(${data.titleUnread > 99 ? "99+" : data.titleUnread}) ${base}` : base;
     document.title = wanted;
     const keep = new MutationObserver(() => {
@@ -554,15 +558,17 @@ function useWorldShellValue({
     }
     if (!viewTabForWindow) return;
     setCenterHosted(true);
+    const allowHint = nav.hintOnSync.current;
+    nav.hintOnSync.current = false;
     const inPlace = nav.railNavigation.current;
     nav.railNavigation.current = false;
     if (inPlace) stashSplit();
     const prev = companionRef.current;
     const existing = paneOf(prev, viewTabForWindow.key);
     const apply = (c: Companion) => rehomeHiddenMain(inPlace ? openInPlace(c, viewTabForWindow) : openTab(c, viewTabForWindow, centerIndex(c)));
-    if (existing >= 0) {
+    if (allowHint && !inPlace && existing >= 0) {
       const landed = paneOf(apply(prev), viewTabForWindow.key);
-      if (landed >= 0 && (centerColumns(prev).flat().length > 1 || prev.panes[existing]?.active === viewTabForWindow.key)) {
+      if (landed >= 0 && centerColumns(prev).flat().length > 1) {
         hintPane(landed);
       }
     }
@@ -658,7 +664,7 @@ function useWorldShellValue({
       openWithPaneHint(tab, pane, (c) => openBeside(c, tab, besideSide(), pane));
     } else {
       changeCompanion((c) => showTab(c, pane, tabKey));
-      hintPane(pane);
+      if (centerColumns(companionRef.current).flat().length > 1) hintPane(pane);
     }
   };
   const openTerminalTab = (device: string | null, pane?: number) => {
@@ -1023,8 +1029,8 @@ function useWorldShellValue({
 
   const workspaceDetailOpen = nav.inWorkspace || (focusedView === "workspaces" && Boolean(nav.workspacesReport.id));
   const talkSlot = useMemo(() => dockSlots.find((slot) => slot.group === 3) ?? null, [dockSlots]);
-  const railStateRef = useRef({ windowOpen: nav.windowOpen, railActive, workspaceDetailOpen, companionHost });
-  railStateRef.current = { windowOpen: nav.windowOpen, railActive, workspaceDetailOpen, companionHost };
+  const railStateRef = useRef({ windowOpen: nav.windowOpen, railActive, workspaceDetailOpen });
+  railStateRef.current = { windowOpen: nav.windowOpen, railActive, workspaceDetailOpen };
   const shellSlots = useMemo(
     () =>
       dockSlots
@@ -1035,17 +1041,12 @@ function useWorldShellValue({
             const state = railStateRef.current;
             if (state.windowOpen && state.railActive === slot.key && !(slot.key === "B" && state.workspaceDetailOpen)) {
               navRefForSlots.current.railNavigation.current = false;
-              if (state.companionHost) {
-                const current = companionRef.current;
-                const pane = current.panes[current.focus]?.region === "center" ? current.focus : centerIndex(current);
-                if (pane >= 0) hintPane(pane);
-              }
               return;
             }
             slot.onClick?.();
           },
         })),
-    [dockSlots, companionRef, hintPane],
+    [dockSlots],
   );
   shellSlotsRef.current = shellSlots;
 

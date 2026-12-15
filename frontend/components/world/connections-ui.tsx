@@ -670,7 +670,7 @@ export function ConnectionsSection({
   return (
     <div className="space-y-6 motion-safe:animate-w-fade">
       <InfoNote>
-        Google Calendar and Gmail OAuth tokens stay encrypted on the Loka server and never enter any coding tool environment. You can also ask any agent in chat to connect one of these services and click the Connect card right there.
+        Tokens stay encrypted on the Loka server and never reach coding tools.
       </InfoNote>
       <div className="space-y-3">
         {data.catalog.map((spec) => {
@@ -690,7 +690,7 @@ export function ConnectionsSection({
       </div>
       <SettingsGroup
         title="Zero-AI schedule checks"
-        description="Once Google Calendar or Gmail is connected, agents can create tool schedules that check upcoming meetings or inbox queries with zero AI turns and wake only when a condition matches."
+        description="Agents can check meetings or inbox queries without an AI turn and wake only on a match."
       >
         <SettingsCard>
           <p className="text-w-xs leading-relaxed text-w-text2">

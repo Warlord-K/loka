@@ -385,7 +385,7 @@ export function useMentionPicker({
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseMove={() => i !== selected && setIndex(i)}
                   onClick={() => pick(c)}
-                  className="relative z-1 flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-hidden @[22rem]/composer:h-10 @[22rem]/composer:gap-2.5 @[22rem]/composer:px-2.5 @[22rem]/composer:py-0 pointer-coarse:min-h-11"
+                  className="relative z-1 flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-hidden @[22rem]/composer:h-10 @[22rem]/composer:gap-2.5 @[22rem]/composer:px-2.5 @[22rem]/composer:py-0 touch:min-h-11"
                 >
                   <span className="flex shrink-0">{c.icon}</span>
                   <span className="flex min-w-0 flex-1 items-baseline gap-2">

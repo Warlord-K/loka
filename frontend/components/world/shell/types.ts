@@ -44,7 +44,7 @@ export type NavigationTarget =
   | { kind: "practice"; id: string }
   | { kind: "todo"; id: string; todo?: Todo }
   | { kind: "person"; id: string }
-  | { kind: "channel" | "chat-agent" | "chat-person"; id: string; loaded?: boolean; detail?: ChannelDetail }
+  | { kind: "channel" | "chat-agent" | "chat-person"; id: string; loaded?: boolean; detail?: ChannelDetail; quiet?: boolean }
   | { kind: "message"; ref: string }
   | (ExactWorldLink & { item?: WorldItem });
 
@@ -176,15 +176,6 @@ export const TAB_LEAVE = {
     marginRight: { duration: 0.2, ease: EASE_SMOOTH },
     opacity: { duration: 0.1 },
   },
-} as const;
-
-export const AGENT_TAB_NAMES = {
-  talk: "Talk",
-  aside: "Pull aside",
-  quick: "Quick chat",
-  work: "Tasks",
-  history: "Session history",
-  settings: "Settings",
 } as const;
 
 export const WINDOW_NAMES: Record<string, string> = {

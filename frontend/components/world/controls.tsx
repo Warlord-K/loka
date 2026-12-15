@@ -5,7 +5,7 @@ import { AnimatePresence, LayoutGroup, motion, useAnimate, useReducedMotion, typ
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { CaretRight, CaretUpDown, Check, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { CHUNKY, MENU, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF } from "./styles";
+import { CHUNKY, FIELD, FIELD_FOCUS, MENU, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF } from "./styles";
 import { COLLAPSIBLE_CLOSE, COLLAPSIBLE_OPEN, EASE_COLLAPSIBLE, SEGMENT_SPRING } from "./motion";
 import Glide from "./glide";
 import { SearchPicker, type SearchPickerGroup } from "./search-picker";
@@ -13,8 +13,8 @@ import { SearchPicker, type SearchPickerGroup } from "./search-picker";
 export { MENU } from "./styles";
 
 const TRIGGER =
-  "group inline-flex min-w-0 items-center justify-between gap-2 rounded-md border-2 border-w-ink bg-w-field px-3 text-left text-w-sm text-w-text shadow-[0_2px_0_rgb(var(--w-ink))] outline-hidden transition-[transform,translate,opacity] duration-150 hover:bg-w-paper active:translate-y-0.5 active:shadow-none focus-visible:ring-2 focus-visible:ring-w-teal data-[state=open]:translate-y-0.5 data-[state=open]:bg-w-paper data-[state=open]:shadow-none data-[state=open]:ring-2 data-[state=open]:ring-w-teal/60 data-placeholder:text-w-faint disabled:pointer-events-none disabled:opacity-50 motion-reduce:translate-none";
-const CARET = "mb-[0.125rem] shrink-0 text-w-text2 drop-shadow-[0_1px_0_rgb(var(--w-ink)/0.28)] transition-transform duration-150 ease-w-out group-hover:text-w-strong group-data-[state=open]:rotate-180 motion-reduce:transition-none";
+  `group inline-flex min-w-0 items-center justify-between gap-2 px-2.5 text-left text-w-sm outline-hidden ${FIELD} ${FIELD_FOCUS} data-[state=open]:border-w-teal data-[state=open]:shadow-[0_0_0_3px_rgb(var(--w-teal)/0.2)] data-placeholder:text-w-faint disabled:pointer-events-none disabled:opacity-50`;
+const CARET = "shrink-0 text-w-muted transition-transform duration-150 ease-w-out group-hover:text-w-text group-data-[state=open]:rotate-180 motion-reduce:transition-none";
 
 function LokaChevron({ size = 12, className }: { size?: number; className?: string }) {
   return (
@@ -25,7 +25,7 @@ function LokaChevron({ size = 12, className }: { size?: number; className?: stri
 }
 const CONTENT = `${MENU} max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-(--radix-select-trigger-width) origin-(--radix-select-content-transform-origin)`;
 export const MENU_ITEM =
-  "relative flex cursor-pointer select-none items-center gap-2.5 rounded-md py-2 pl-8 pr-3 text-w-sm font-medium text-w-text2 outline-hidden data-disabled:pointer-events-none data-highlighted:bg-w-sand data-[selected=true]:bg-w-sand data-highlighted:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-disabled:opacity-40";
+  "relative flex cursor-pointer select-none items-center gap-2.5 rounded-md py-1.5 pl-8 pr-3 text-w-sm font-medium text-w-text2 outline-hidden data-disabled:pointer-events-none data-highlighted:bg-w-sand data-[selected=true]:bg-w-sand data-highlighted:text-w-strong data-[selected=true]:text-w-strong data-[state=checked]:font-semibold data-[state=checked]:text-w-strong data-disabled:opacity-40";
 const ITEM = `${MENU_ITEM} data-highlighted:bg-transparent data-[selected=true]:bg-transparent`;
 const PILL = "rounded-lg bg-w-sand";
 
@@ -60,7 +60,7 @@ export function WSelect({
   const sentinel = "__none__";
   return (
     <SelectPrimitive.Root disabled={disabled} value={value === "" ? (options.some((o) => o.value === "") ? sentinel : "") : value} onValueChange={(v) => onChange(v === sentinel ? "" : v)}>
-      <SelectPrimitive.Trigger disabled={disabled} aria-label={ariaLabel} className={cn(TRIGGER, size === "sm" ? "h-8 rounded-md px-2 text-w-xs" : "h-10", className)}>
+      <SelectPrimitive.Trigger disabled={disabled} aria-label={ariaLabel} className={cn(TRIGGER, size === "sm" ? "h-7 px-2 text-w-xs" : "h-8", className)}>
         <span className={cn("flex min-w-0 items-center", size === "sm" ? "gap-1.5" : "gap-2")}>
           {icon && <span aria-hidden className="grid shrink-0 place-items-center text-w-muted">{icon}</span>}
           <span className="flex min-w-0 items-center truncate leading-none">
@@ -68,7 +68,7 @@ export function WSelect({
           </span>
         </span>
         <SelectPrimitive.Icon asChild>
-          <LokaChevron size={size === "sm" ? 12 : 13} className={CARET} />
+          <LokaChevron size={size === "sm" ? 10 : 11} className={CARET} />
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
@@ -133,9 +133,9 @@ export function WCombobox({
   return (
     <SearchPicker
       trigger={(
-        <button type="button" aria-label={ariaLabel} className={cn(TRIGGER, "h-10 w-full", className)}>
+        <button type="button" aria-label={ariaLabel} className={cn(TRIGGER, "h-8 w-full", className)}>
           <span className={cn("truncate", !value && !placeholderIsValue && "text-w-faint")}>{current?.label ?? (value || placeholder)}</span>
-          <CaretUpDown size={14} weight="bold" className="shrink-0 text-w-muted" />
+          <CaretUpDown size={13} weight="bold" className="shrink-0 text-w-muted" />
         </button>
       )}
       groups={groups}

@@ -229,7 +229,7 @@ export const CompanionPanes = memo(function CompanionPanes({ panel }: { panel: R
               e.preventDefault();
               shutTab(e.currentTarget, tab.key);
             }}
-            className={cn("group/tab relative isolate flex h-7 cursor-grab items-center rounded-md [-webkit-user-drag:element] active:cursor-grabbing", widthCap, !on && "hover:bg-w-card/60", groupHint === tab.key && "bg-w-card/80 ring-1 ring-inset ring-w-teal")}
+            className={cn("group/tab relative isolate flex h-7 cursor-grab touch:h-9 items-center rounded-md [-webkit-user-drag:element] active:cursor-grabbing", widthCap, !on && "hover:bg-w-card/60", groupHint === tab.key && "bg-w-card/80 ring-1 ring-inset ring-w-teal")}
           >
             {tabGroup && <span aria-hidden className={cn("pointer-events-none absolute -inset-x-0.5 -bottom-0.5 z-10 h-0.5", GROUP_BAR[tabGroup.color])} />}
             {showBefore && <motion.span initial={{ opacity: 0, scaleY: 0.5 }} animate={{ opacity: 1, scaleY: 1 }} transition={{ duration: 0.12 }} aria-hidden className="pointer-events-none absolute -left-0.5 inset-y-1 z-20 w-0.75 rounded-full bg-w-teal shadow-[0_0_8px_rgb(var(--w-teal)/0.65)]" />}
@@ -258,9 +258,9 @@ export const CompanionPanes = memo(function CompanionPanes({ panel }: { panel: R
               aria-label={`Close ${label}`}
               title="Close tab"
               className={cn(
-                "grid h-5 shrink-0 place-items-center overflow-hidden rounded text-w-muted transition-opacity duration-150 ease-w-out hover:bg-w-sand hover:text-w-text",
+                "grid h-5 shrink-0 place-items-center overflow-hidden rounded text-w-muted touch:h-7 transition-opacity duration-150 ease-w-out hover:bg-w-sand hover:text-w-text",
                 canClose
-                  ? cn("mr-1 w-5", on ? "opacity-100" : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-100")
+                  ? cn("mr-1 w-5 touch:w-7", on ? "opacity-100" : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-100")
                   : "pointer-events-none mr-0 w-0 opacity-0",
               )}
             >
@@ -493,7 +493,7 @@ export const CompanionPanes = memo(function CompanionPanes({ panel }: { panel: R
     const hasMain = showMainTab && pane.tabs.some((t) => t.key === MAIN_TAB);
     const current = visibleTabs.some((t) => t.key === pane.active) ? pane.active : (visibleTabs[0]?.key ?? MAIN_TAB);
     const shownTab = visibleTabs.find((t) => t.key === current) ?? null;
-    const splitBtn = "grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-text2 transition-opacity duration-150 hover:bg-w-card disabled:opacity-40";
+    const splitBtn = "grid h-7 w-7 shrink-0 place-items-center touch:h-9 touch:w-9 rounded-md text-w-text2 transition-opacity duration-150 hover:bg-w-card disabled:opacity-40";
     const lone = visibleTabs.length < 2;
     const draggedColumnCount = draggedPane?.region === "center" ? centerColumns(companion).find((col) => col.includes(draggedFrom))?.length ?? 1 : 1;
     const canSplitSide = canCreatePane && !(draggedFrom === index && lone && draggedColumnCount < 2);

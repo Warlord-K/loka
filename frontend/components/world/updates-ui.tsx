@@ -91,7 +91,7 @@ export function UpdatesPage({ state, autoNote }: { state: UpdatesState; autoNote
       }
     });
   return (
-    <SettingsGroup title="Updates">
+    <SettingsGroup>
       <SettingsCard rows>
         <SettingsRow
           title={<span className="font-mono">{`Loka ${view.current}`}</span>}

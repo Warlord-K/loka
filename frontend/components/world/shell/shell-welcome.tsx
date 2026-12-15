@@ -51,19 +51,20 @@ export const ShellWelcome = memo(function ShellWelcome() {
             engine.setOnboardingRevealing(true);
             engine.onboardingSyncRef.current = Promise.all([refreshSnapshot(), reloadMe()]);
           }}
-          onGetLandingSpot={(agentId) => engine.engineRef.current?.npcScreenPoint(agentId) ?? null}
-          onHideNpc={(agentId) => engine.engineRef.current?.setNpcHidden(agentId)}
-          onLandNpc={(agentId) => {
-            engine.engineRef.current?.setNpcHidden(null);
-            engine.engineRef.current?.popNpc(agentId);
-          }}
-          onFinish={(agentId) => {
+          onPrepare={(agentId, skipped) => {
             engine.onboardingFinishing.current = true;
+            if (!skipped && agentId) nav.openAgent(agentId);
+            else nav.openHomeDefault();
+          }}
+          onStageIn={() => engine.setOnboardingStageIn(true)}
+          onFinish={(agentId, skipped) => {
+            engine.onboardingFinishing.current = true;
+            engine.setOnboardingStageIn(true);
             const pending = engine.onboardingSyncRef.current ?? Promise.all([refreshSnapshot(), reloadMe()]);
             engine.onboardingSyncRef.current = null;
             void pending.then(async ([list]) => {
               const agent = agentId ? list?.find((item) => item.id === agentId) : undefined;
-              if (agent) await nav.navigate({ kind: "agent", id: agent.id, agent });
+              if (agent && !skipped && !nav.windowOpen) await nav.navigate({ kind: "agent", id: agent.id, agent });
               engine.setOnboardingDone(true);
               engine.setOnboardingRevealing(false);
               engine.enterLoka();

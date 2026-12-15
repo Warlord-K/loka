@@ -585,6 +585,8 @@ pub struct CheckOutcome {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 impl CheckOutcome {
@@ -600,6 +602,7 @@ impl CheckOutcome {
             truncated,
             error: None,
             data: None,
+            terminal: false,
         }
     }
 
@@ -614,6 +617,7 @@ impl CheckOutcome {
             truncated: false,
             error: Some(message.into()),
             data: None,
+            terminal: false,
         }
     }
 
@@ -628,9 +632,9 @@ impl CheckOutcome {
             truncated: result.truncated,
             error: result.error.clone(),
             data: None,
+            terminal: result.terminal,
         }
     }
-
     pub fn from_output(raw: &str) -> Option<Self> {
         serde_json::from_str(raw).ok()
     }
@@ -1417,7 +1421,15 @@ pub fn build_quest_wait_resume_prompt_with_last(
     last_signal_state: Option<&str>,
     last_signal_summary: Option<&str>,
 ) -> (String, Value) {
-    let status = if matched { "matched" } else { "timed_out" };
+    let failed = !matched
+        && outcome.is_some_and(|o| !o.ok && !o.timed_out && (o.terminal || is_terminal_setup_error(o.error.as_deref())));
+    let status = if matched {
+        "matched"
+    } else if failed {
+        "failed"
+    } else {
+        "timed_out"
+    };
     let elapsed = format_wait_duration(elapsed_secs);
     let snippet = outcome.map(|o| clip_snippet(&o.output, MAX_WAIT_SNIPPET_CHARS)).filter(|s| !s.is_empty());
     let error = outcome.and_then(|o| o.error.as_deref()).map(|e| clip_snippet(e, 500)).filter(|s| !s.is_empty());
@@ -1430,7 +1442,8 @@ pub fn build_quest_wait_resume_prompt_with_last(
     let payload = json!({
         "status": status,
         "matched": matched,
-        "timed_out": !matched,
+        "timed_out": !matched && !failed,
+        "failed": failed,
         "reason": reason,
         "condition": condition_summary,
         "elapsed_secs": elapsed_secs,
@@ -1445,6 +1458,8 @@ pub fn build_quest_wait_resume_prompt_with_last(
     });
     let header = if matched {
         format!("[condition met: {reason}]")
+    } else if failed {
+        format!("[condition wait failed: {reason}]")
     } else {
         format!("[condition wait timed out: {reason}]")
     };
@@ -1481,10 +1496,29 @@ pub fn build_quest_wait_resume_prompt_with_last(
     }
     if matched {
         lines.push("The condition you waited for is now met. Continue the quest and end with the report block when finished (or call wait_for_condition again if you need another wait).".to_string());
+    } else if failed {
+        lines.push("The condition wait stopped because the check could not start. Fix the command or working directory and decide whether to continue, wait again with wait_for_condition, or finish and report status done or blocked.".to_string());
     } else {
         lines.push("The condition wait reached its time limit before matching. Inspect the current state, decide whether to continue, wait again with wait_for_condition, or finish and report status done or blocked.".to_string());
     }
     (lines.join("\n"), payload)
+}
+
+fn is_terminal_setup_error(error: Option<&str>) -> bool {
+    let Some(err) = error else {
+        return false;
+    };
+    err.contains("working directory ")
+        || err.contains("workspace root")
+        || err.contains("Loka blocked this command")
+        || err.contains("sandbox unavailable")
+        || err.contains(crate::script_schedules::SHARED_DEVICE)
+}
+
+fn is_terminal_quest_wait_failure(schedule: &AgentSchedule, outcome: &CheckOutcome) -> bool {
+    !outcome.ok
+        && !outcome.timed_out
+        && (outcome.terminal || (schedule.is_script() && is_terminal_setup_error(outcome.error.as_deref())))
 }
 
 impl WorldStore {
@@ -2264,6 +2298,7 @@ async fn settle_quest_wait_in(
 
     let matched = outcome.ok && evaluate_condition(condition, outcome, schedule.last_output_hash.as_deref());
     let expired = schedule.expires_at.is_some_and(|exp| exp <= now);
+    let terminal_failure = is_terminal_quest_wait_failure(schedule, outcome);
     let summary = compact_summary(
         outcome.error.as_deref().unwrap_or(&outcome.output),
         outcome.status_code,
@@ -2271,7 +2306,7 @@ async fn settle_quest_wait_in(
         !outcome.ok,
     );
 
-    if !matched && !expired {
+    if !matched && !expired && !terminal_failure {
         let next_hash = if outcome.ok {
             Some(outcome.output_hash.as_str())
         } else {
@@ -2336,7 +2371,11 @@ async fn settle_quest_wait_in(
     Ok(Some(TransitionResult {
         matched,
         next_state: if matched { SignalState::Triggered } else { SignalState::Error },
-        action: TransitionAction::Triggered,
+        action: if terminal_failure && !matched {
+            TransitionAction::Failed
+        } else {
+            TransitionAction::Triggered
+        },
         summary,
     }))
 }
@@ -2395,8 +2434,11 @@ async fn fire_quest_wait_resume_in(
         Some(schedule.last_signal_state.as_str()),
         schedule.last_signal_summary.as_deref(),
     );
+    let wait_status = wake_payload.get("status").and_then(Value::as_str).unwrap_or(if matched { "matched" } else { "timed_out" });
     let activity = if matched {
         format!("Condition met: {reason}")
+    } else if wait_status == "failed" {
+        format!("Wait failed: {reason}")
     } else {
         format!("Wait timed out: {reason}")
     };
@@ -2448,7 +2490,7 @@ async fn fire_quest_wait_resume_in(
             "task_id": task_id,
             "session_id": session_id,
             "run_id": resume_run_id,
-            "status": if matched { "matched" } else { "timed_out" },
+            "status": wait_status,
             "matched": matched,
             "reason": reason,
             "checks_run": checks_run,
@@ -3120,7 +3162,7 @@ mod tests {
         let store = WorldStore::new(pool.clone());
         let runners = crate::runners::RunnerStore::new(pool.clone());
         let tag = Uuid::new_v4().simple().to_string();
-        let user_id: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+        let user_id: Uuid = sqlx::query_scalar("INSERT INTO users (email, world_role) VALUES ($1, 'write') RETURNING id")
             .bind(format!("wait-preserve-{tag}@example.test"))
             .fetch_one(&pool)
             .await
@@ -3249,5 +3291,119 @@ mod tests {
         assert_eq!(resumed_sid, session_id);
         assert!(prompt.contains("Last check state: error"), "{prompt}");
         assert!(prompt.contains("Last check summary: exit 1: still draining"), "{prompt}");
+        sqlx::query("UPDATE agent_sessions SET cli_session_id = NULL WHERE id = $1")
+            .bind(session_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(runners.has_work(runner_id).await.unwrap(), "resumed wait followup must be visible even without a saved cli_session_id");
+        let claimed = runners
+            .claim_kinds(runner_id, "mcp-wait-resume-null-cli", &["followup".to_string()])
+            .await
+            .unwrap()
+            .expect("resumed wait followup must be claimed");
+        assert_eq!(claimed.session_id, session_id);
+        assert_eq!(claimed.kind, "followup");
+    }
+
+    #[tokio::test]
+    async fn quest_wait_terminates_in_one_wake_when_repo_working_dir_is_missing() {
+        let Some(pool) = crate::test_db::connect_with_max(1).await.unwrap() else {
+            return;
+        };
+        let store = WorldStore::new(pool.clone());
+        let user_id: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@wait-missing-dir.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id)
+             VALUES ($1, 'Forge', 'claude', 'sonnet', $2) RETURNING id",
+        )
+        .bind(format!("f{}", &Uuid::new_v4().simple().to_string()[..10]))
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (user_id, title, description, status, assigned_agent_id, repo)
+             VALUES ($1, 'Wait in missing infra dir', 'check rollout', 'in_progress', $2, 'fal-ai/infra') RETURNING id",
+        )
+        .bind(user_id)
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let session_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_sessions (agent_id, task_id, role, backend, model, cli_session_id, status, working_dir)
+             VALUES ($1, $2, 'task', 'claude', 'sonnet', 'cli-forge-1', 'active', $3) RETURNING id",
+        )
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(format!("tasks/{task_id}/infra"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let script = ScriptSpec::validated("echo waiting", Some(&format!("tasks/{task_id}/infra")), Some(30), None).unwrap();
+        let cond = Condition::Contains { value: "READY".into(), case_insensitive: false };
+        let wait = store
+            .create_quest_wait(NewQuestWait {
+                user_id,
+                agent_id,
+                task_id,
+                session_id,
+                source_run_id: None,
+                reason: "Waiting for infra check",
+                interval_secs: 60,
+                max_wait_minutes: 120,
+                kind: KIND_SCRIPT,
+                script: Some(&script),
+                check_config: None,
+                condition: &cond,
+            })
+            .await
+            .unwrap();
+
+        let run_timeout = store.queue_script_schedule(&wait).await.unwrap().expect("queued timeout tick");
+        let transient_timeout = crate::script_schedules::ScriptResult {
+            exit_code: -1,
+            output: String::new(),
+            output_hash: output_hash(""),
+            timed_out: true,
+            truncated: false,
+            error: Some("script timed out after 30s".into()),
+            terminal: false,
+        };
+        store.settle_script_schedule(run_timeout, &transient_timeout).await.unwrap();
+        assert!(
+            store.schedule_by_id(wait.id).await.unwrap().is_some(),
+            "transient timeout must keep the wait active"
+        );
+
+        let run_missing = store.queue_script_schedule(&wait).await.unwrap().expect("queued missing dir tick");
+        let missing_dir = crate::script_schedules::ScriptResult::terminal_failure(format!(
+            "working directory /runner/workspaces/tasks/{task_id}/infra does not exist"
+        ));
+        let (_, decision) = store
+            .settle_script_schedule(run_missing, &missing_dir)
+            .await
+            .unwrap()
+            .expect("settled terminal failure");
+        assert_eq!(decision, crate::script_schedules::ScriptDecision::Failed);
+        assert!(
+            store.schedule_by_id(wait.id).await.unwrap().is_none(),
+            "missing repo working_dir must terminate the wait on the first failure instead of looping every tick"
+        );
+        let (activity, prompt): (Option<String>, String) = sqlx::query_as(
+            "SELECT activity, prompt FROM session_runs WHERE task_id = $1 AND kind = 'followup' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(activity.as_deref(), Some("Wait failed: Waiting for infra check"));
+        assert!(prompt.contains("[condition wait failed: Waiting for infra check]"), "{prompt}");
+        assert!(prompt.contains("does not exist"), "{prompt}");
     }
 }

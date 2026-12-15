@@ -10,10 +10,12 @@ export function OpenWorkshop({
   detail,
   label,
   className,
+  labelClassName,
 }: {
   detail: OpenWorkshopDetail;
   label?: string;
   className?: string;
+  labelClassName?: string;
 }) {
   const [note, setNote] = useState<"update" | null>(null);
   const box = useRef<HTMLSpanElement>(null);
@@ -46,8 +48,8 @@ export function OpenWorkshop({
           className,
         )}
       >
-        <FolderOpen size={15} weight="duotone" className="shrink-0" />
-        {label && <span>{label}</span>}
+        <FolderOpen size={15} weight="duotone" className="shrink-0 text-w-warn" />
+        {label && <span className={labelClassName}>{label}</span>}
       </button>
       {note && (
         <span className="absolute right-0 top-full z-50 mt-1.5 w-56 rounded-lg border-2 border-w-ink bg-w-paper p-2.5 text-left text-w-xs text-w-text shadow-[0_3px_0_rgb(var(--w-ink))]">

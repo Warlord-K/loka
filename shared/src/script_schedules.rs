@@ -100,6 +100,8 @@ pub struct ScriptResult {
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 impl ScriptResult {
@@ -112,11 +114,63 @@ impl ScriptResult {
             timed_out: false,
             truncated: false,
             error: Some(message),
+            terminal: false,
         }
+    }
+
+    pub fn terminal_failure(message: impl Into<String>) -> Self {
+        let mut res = Self::failed(message);
+        res.terminal = true;
+        res
     }
 
     pub fn from_output(raw: &str) -> Option<Self> {
         serde_json::from_str(raw).ok()
+    }
+}
+
+pub fn resolve_script_cwd(requested: Option<&str>, session_working_dir: Option<&str>) -> Result<Option<String>> {
+    let session_dir = session_working_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(session_dir.map(String::from));
+    };
+    let path = std::path::Path::new(raw);
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_))) {
+        bail!("working_dir must stay inside the workspace");
+    }
+    if path.is_absolute() {
+        return Ok(Some(raw.to_string()));
+    }
+    let cleaned: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(session_dir.map(String::from));
+    }
+    let normalized = cleaned.join("/");
+    if normalized.starts_with("tasks/") || normalized.starts_with("agents/") {
+        return Ok(Some(normalized));
+    }
+    match session_dir {
+        Some(base) => {
+            let base = base.trim_end_matches('/');
+            if normalized == base || normalized.starts_with(&format!("{base}/")) {
+                return Ok(Some(normalized));
+            }
+            if cleaned.len() == 1
+                && std::path::Path::new(base).file_name().and_then(|n| n.to_str()) == Some(cleaned[0].as_str())
+            {
+                return Ok(Some(base.to_string()));
+            }
+            Ok(Some(format!("{base}/{normalized}")))
+        }
+        None => Ok(Some(normalized)),
     }
 }
 
@@ -462,21 +516,21 @@ mod tests {
     fn decide_suppresses_baseline_and_unchanged_and_wakes_on_diff_or_error() {
         let h1 = output_hash("ok\n");
         let h2 = output_hash("changed\n");
-        let ok1 = ScriptResult { exit_code: 0, output: "ok\n".into(), output_hash: h1.clone(), timed_out: false, truncated: false, error: None };
+        let ok1 = ScriptResult { exit_code: 0, output: "ok\n".into(), output_hash: h1.clone(), timed_out: false, truncated: false, error: None, terminal: false };
         assert_eq!(decide(None, &ok1), ScriptDecision::Baseline);
         assert!(!ScriptDecision::Baseline.wakes_agent());
         assert_eq!(decide(Some(&h1), &ok1), ScriptDecision::Unchanged);
         assert!(!ScriptDecision::Unchanged.wakes_agent());
 
-        let ok2 = ScriptResult { exit_code: 0, output: "changed\n".into(), output_hash: h2, timed_out: false, truncated: false, error: None };
+        let ok2 = ScriptResult { exit_code: 0, output: "changed\n".into(), output_hash: h2, timed_out: false, truncated: false, error: None, terminal: false };
         assert_eq!(decide(Some(&h1), &ok2), ScriptDecision::Changed);
         assert!(ScriptDecision::Changed.wakes_agent());
 
-        let fail_code = ScriptResult { exit_code: 2, output: "boom".into(), output_hash: h1.clone(), timed_out: false, truncated: false, error: None };
+        let fail_code = ScriptResult { exit_code: 2, output: "boom".into(), output_hash: h1.clone(), timed_out: false, truncated: false, error: None, terminal: false };
         assert_eq!(decide(Some(&h1), &fail_code), ScriptDecision::Failed);
         assert!(ScriptDecision::Failed.wakes_agent());
 
-        let timed_out = ScriptResult { exit_code: 0, output: String::new(), output_hash: h1.clone(), timed_out: true, truncated: false, error: Some("timed out".into()) };
+        let timed_out = ScriptResult { exit_code: 0, output: String::new(), output_hash: h1.clone(), timed_out: true, truncated: false, error: Some("timed out".into()), terminal: false };
         assert_eq!(decide(Some(&h1), &timed_out), ScriptDecision::Failed);
     }
 
@@ -496,6 +550,30 @@ mod tests {
         let ok = ScriptSpec::validated("echo hi", Some("/tmp"), Some(30), Some("Health")).unwrap();
         assert_eq!(ok.timeout_secs, 30);
         assert_eq!(ok.display_label(), "Health");
+    }
+
+    #[test]
+    fn resolve_script_cwd_normalizes_session_relative_and_repo_tail_paths() {
+        let quest = "tasks/f5c9204f-5eb5-4fdb-b9bf-682216fcaac1/infra";
+        assert_eq!(resolve_script_cwd(None, Some(quest)).unwrap().as_deref(), Some(quest));
+        assert_eq!(resolve_script_cwd(Some("."), Some(quest)).unwrap().as_deref(), Some(quest));
+        assert_eq!(resolve_script_cwd(Some("./"), Some(quest)).unwrap().as_deref(), Some(quest));
+        assert_eq!(resolve_script_cwd(Some("infra"), Some(quest)).unwrap().as_deref(), Some(quest));
+        assert_eq!(resolve_script_cwd(Some("./infra"), Some(quest)).unwrap().as_deref(), Some(quest));
+        assert_eq!(
+            resolve_script_cwd(Some("deploy/k8s"), Some(quest)).unwrap().as_deref(),
+            Some("tasks/f5c9204f-5eb5-4fdb-b9bf-682216fcaac1/infra/deploy/k8s")
+        );
+        assert_eq!(resolve_script_cwd(Some(quest), Some(quest)).unwrap().as_deref(), Some(quest));
+        assert_eq!(
+            resolve_script_cwd(Some("agents/abc"), Some(quest)).unwrap().as_deref(),
+            Some("agents/abc")
+        );
+        assert_eq!(resolve_script_cwd(Some("/abs/work"), Some(quest)).unwrap().as_deref(), Some("/abs/work"));
+        assert_eq!(resolve_script_cwd(None, None).unwrap(), None);
+        assert_eq!(resolve_script_cwd(Some("./subdir"), None).unwrap().as_deref(), Some("subdir"));
+        assert!(resolve_script_cwd(Some("../etc"), Some(quest)).is_err());
+        assert!(resolve_script_cwd(Some("a/../../etc"), None).is_err());
     }
 
     #[tokio::test]
@@ -542,7 +620,7 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(working_dir.as_deref(), Some(format!("agents/{agent}").as_str()));
-        let res1 = ScriptResult { exit_code: 0, output: "healthy\n".into(), output_hash: output_hash("healthy\n"), timed_out: false, truncated: false, error: None };
+        let res1 = ScriptResult { exit_code: 0, output: "healthy\n".into(), output_hash: output_hash("healthy\n"), timed_out: false, truncated: false, error: None, terminal: false };
         let (_, dec1) = store.settle_script_schedule(run1, &res1).await?.expect("settled 1");
         assert_eq!(dec1, ScriptDecision::Baseline);
         assert_eq!(inbox_count("script.changed").await?, 0);
@@ -555,14 +633,14 @@ mod tests {
         assert_eq!(inbox_count("script.changed").await?, 0);
 
         let run3 = store.queue_script_schedule(&sched).await?.expect("queued 3");
-        let res3 = ScriptResult { exit_code: 0, output: "degraded\n".into(), output_hash: output_hash("degraded\n"), timed_out: false, truncated: false, error: None };
+        let res3 = ScriptResult { exit_code: 0, output: "degraded\n".into(), output_hash: output_hash("degraded\n"), timed_out: false, truncated: false, error: None, terminal: false };
         let (_, dec3) = store.settle_script_schedule(run3, &res3).await?.expect("settled 3");
         assert_eq!(dec3, ScriptDecision::Changed);
         assert_eq!(store.schedule_by_id(sched.id).await?.unwrap().consecutive_unchanged, 0);
         assert_eq!(inbox_count("script.changed").await?, 1);
 
         let run4 = store.queue_script_schedule(&sched).await?.expect("queued 4");
-        let res4 = ScriptResult { exit_code: 1, output: "connection refused".into(), output_hash: output_hash("connection refused"), timed_out: false, truncated: false, error: None };
+        let res4 = ScriptResult { exit_code: 1, output: "connection refused".into(), output_hash: output_hash("connection refused"), timed_out: false, truncated: false, error: None, terminal: false };
         let (_, dec4) = store.settle_script_schedule(run4, &res4).await?.expect("settled 4");
         assert_eq!(dec4, ScriptDecision::Failed);
         assert_eq!(inbox_count("script.failed").await?, 1);

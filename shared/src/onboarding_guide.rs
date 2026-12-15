@@ -340,6 +340,7 @@ impl WorldStore {
                ),
                $6::bool AND EXISTS (
                  SELECT 1 FROM world_reports WHERE owner_user_id = $1 AND ($2::uuid IS NULL OR org_id = $2)
+                   AND NOT (author_agent_id IS NOT NULL AND $8 = ANY(tags) AND title = $9)
                ),
                $7::bool AND (
                  EXISTS (SELECT 1 FROM shell_runs WHERE owner_user_id = $1)
@@ -354,6 +355,8 @@ impl WorldStore {
         .bind(check_schedules)
         .bind(check_pages)
         .bind(check_tools)
+        .bind(crate::onboarding::WELCOME_TAG)
+        .bind(crate::onboarding::WELCOME_TITLE)
         .fetch_one(self.pool())
         .await?;
         let mut inferred = Vec::new();
@@ -917,6 +920,25 @@ mod tests {
 
         store.set_teach_me_dismissed(user, true).await?;
         assert!(store.user_progress(user, Some(org)).await?.teach_me_dismissed);
+
+        let page = |title: &str, tags: Vec<String>| crate::reports::NewReport {
+            owner_user_id: user,
+            by: crate::reports::ReportActor::Agent(agent_id),
+            title: title.to_string(),
+            body: "Hello".to_string(),
+            folder: None,
+            tags,
+            visibility: None,
+            pinned: false,
+            task_id: None,
+        };
+        store.create_report(page(crate::onboarding::WELCOME_TITLE, vec![crate::onboarding::WELCOME_TAG.to_string()])).await?;
+        assert!(
+            store.user_progress(user, Some(org)).await?.untried.iter().any(|c| c == "pages"),
+            "the welcome page written at setup is not the person trying pages"
+        );
+        store.create_report(page("Weekly plan", Vec::new())).await?;
+        assert!(store.user_progress(user, Some(org)).await?.tried.iter().any(|c| c == "pages"));
 
         let offered = store
             .offer_rule(&agent, "Keep answers under three bullets.", Some("talk"), Some("agent"), Some("From your reply"), Some("loka"))

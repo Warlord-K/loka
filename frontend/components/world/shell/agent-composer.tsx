@@ -5,7 +5,6 @@ import { TerminalWindow } from "@phosphor-icons/react";
 import { SEND_RETRY_DELAYS, notSent, sendFailure } from "@/lib/send-failure";
 import { attachesByDefault } from "@/lib/terminal-context";
 import { OFFLINE_WAIT_MS, SLOW_SEND_MS, browserOnline, waitForOnline } from "@/lib/use-online";
-import { canAutoFocusComposer } from "@/lib/focus-guard";
 import { useLiveChatDraft } from "@/lib/live-stream";
 import type { AgentProgressStore } from "@/lib/agent-chat";
 import { cn } from "@/lib/utils";
@@ -132,7 +131,6 @@ export interface AgentComposerProps {
   ownsAgent: boolean;
   accessUse: boolean;
   accessManage: boolean;
-  active: boolean;
   compact: boolean;
   tab: "talk" | "aside" | "quick" | "work" | "history" | "settings";
   attach?: { on: string; off: string; read: () => MessageQuote | null };
@@ -165,7 +163,6 @@ export const AgentComposer = memo(function AgentComposer({
   ownsAgent,
   accessUse,
   accessManage,
-  active,
   compact,
   tab,
   attach,
@@ -192,25 +189,6 @@ export const AgentComposer = memo(function AgentComposer({
   const [input, setInput] = useDraft(`agent:${agent.id}:${tab === "aside" ? "aside" : "talk"}`);
   const [dictated, setDictated] = useState(false);
   const composerRef = useRef<HTMLElement | null>(null);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-
-  useEffect(() => {
-    if (!activeRef.current || (tab !== "talk" && tab !== "aside")) return;
-    if (!window.matchMedia("(pointer: fine)").matches) return;
-    const focus = () => {
-      if (!activeRef.current) return;
-      const el = composerRef.current;
-      if (!canAutoFocusComposer(el)) return;
-      el?.focus({ preventScroll: true });
-    };
-    const first = window.setTimeout(focus, 30);
-    const again = window.setTimeout(focus, 200);
-    return () => {
-      window.clearTimeout(first);
-      window.clearTimeout(again);
-    };
-  }, [agent.id, tab]);
 
   useEffect(() => {
     if (!injected || injected.agentId !== agent.id || !accessUse) return;
@@ -430,7 +408,7 @@ export const AgentComposer = memo(function AgentComposer({
             onFocusCapture={composerFocus.onFocusCapture}
             onPointerDownCapture={composerFocus.onPointerDownCapture}
             className={cn(
-              "@container/composer relative rounded-xl border border-w-line2 bg-w-paper shadow-[0_1px_2px_rgb(var(--w-ink)/0.06)] transition-[border-color,box-shadow] duration-150 ease-w-out has-[textarea:focus]:border-w-teal has-[textarea:focus]:ring-1 has-[textarea:focus]:ring-w-teal/20",
+              "@container/composer relative rounded-xl border border-w-line bg-w-card transition-[border-color,box-shadow] duration-150 ease-w-out has-[textarea:focus]:border-w-teal has-[textarea:focus]:ring-1 has-[textarea:focus]:ring-w-teal/20",
               composerFocus.focused && "border-w-teal ring-1 ring-w-teal/20",
             )}
           >

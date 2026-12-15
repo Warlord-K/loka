@@ -478,12 +478,14 @@ impl WorldStore {
                  AND NOT EXISTS (
                    SELECT 1 FROM session_runs r WHERE r.session_id = q.session_id AND r.status = 'running'
                  )
-                 AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
-                 AND (q.not_before IS NULL OR q.not_before <= NOW())
-                 AND {folder_free} AND {not_paused}
-                 AND (NOT {writes} OR pg_try_advisory_xact_lock({folder_lock}))
-               ORDER BY {urgent} DESC, {place} FOR UPDATE OF s SKIP LOCKED LIMIT 1",
+                AND {followup_ready}
+                AND (q.not_before IS NULL OR q.not_before <= NOW())
+                AND {folder_free} AND {not_paused}
+                AND (NOT {writes} OR pg_try_advisory_xact_lock({folder_lock}))
+              ORDER BY {urgent} DESC, {priority} ASC, {place} FOR UPDATE OF s SKIP LOCKED LIMIT 1",
+            followup_ready = followup_ready_sql("q"),
             urgent = urgent_run_sql("q"),
+            priority = queue_priority_sql("q"),
             place = queue_place_sql("q"),
             folder_free = folder_free_sql("q", "s"),
             not_paused = quest_not_paused_sql("q", "s"),
@@ -502,11 +504,12 @@ impl WorldStore {
              WHERE q.id = $2 AND q.status = 'queued' AND q.runner_id IS NULL
               AND s.id = q.session_id AND s.runner_id IS NULL AND s.status <> 'archived' AND a.id = q.agent_id AND a.paused_reason IS NULL
                AND NOT EXISTS (SELECT 1 FROM session_runs r WHERE r.session_id = q.session_id AND r.status = 'running')
-               AND (q.kind <> 'followup' OR s.cli_session_id IS NOT NULL)
+               AND {followup_ready}
                AND (q.not_before IS NULL OR q.not_before <= NOW()) AND {folder_free} AND {not_paused}
              RETURNING q.id, q.session_id, q.agent_id, q.task_id, q.kind, q.status, q.fork_from, q.prompt, q.output, q.error,
                        q.timeout_secs, q.cost_usd, q.input_tokens, q.cached_input_tokens, q.cache_usage_measured, q.cache_write_input_tokens, q.output_tokens, q.stable_head_fingerprint,
                        q.created_at, q.started_at, q.finished_at",
+            followup_ready = followup_ready_sql("q"),
             folder_free = folder_free_sql("q", "s"),
             not_paused = quest_not_paused_sql("q", "s"),
         ))

@@ -63,7 +63,7 @@ function useSplashClock() {
 
 type Rise = ReturnType<typeof useSplashClock>["rise"];
 
-function SplashBackdrop({ clock }: { clock: ReturnType<typeof useSplashClock>["clock"]; rise?: Rise }) {
+function SplashBackdrop({ clock, exit = false }: { clock: ReturnType<typeof useSplashClock>["clock"]; rise?: Rise; exit?: boolean }) {
   return (
     <>
       <div aria-hidden className="pointer-events-none absolute inset-0 in-data-[theme=dark]:opacity-[0.12]">
@@ -76,7 +76,12 @@ function SplashBackdrop({ clock }: { clock: ReturnType<typeof useSplashClock>["c
         ))}
       </div>
 
-      <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-[300px]">
+      <motion.div
+        aria-hidden
+        initial={false}
+        exit={exit ? { opacity: 0, y: "45%", transition: { duration: 0.36, ease: SINK } } : undefined}
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-[300px]"
+      >
         <div className={DAY_TOWN} />
         <div className={NIGHT_TOWN} />
         <div className="absolute inset-x-0 bottom-[22px] mx-auto h-[34px] max-w-208">
@@ -93,7 +98,7 @@ function SplashBackdrop({ clock }: { clock: ReturnType<typeof useSplashClock>["c
             />
           ))}
         </div>
-      </div>
+      </motion.div>
     </>
   );
 }
@@ -109,7 +114,7 @@ export function SplashScene({ children, label }: { children: React.ReactNode; la
 }
 
 const LEAVE = [0.22, 1, 0.36, 1] as const;
-const WIPE = [0.76, 0, 0.24, 1] as const;
+const SINK = [0.4, 0, 0.2, 1] as const;
 
 function isReloadVisit(): boolean {
   if (typeof window === "undefined") return false;
@@ -138,18 +143,18 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
   return (
     <motion.div
       initial={false}
-      exit={exit ? { transform: "translateY(-100%)", pointerEvents: "none", transition: { duration: 0.46, delay: 0.06, ease: WIPE } } : undefined}
-      className="fixed inset-0 z-200 overflow-hidden text-w-strong shadow-[0_2px_0_rgb(var(--w-ink)),0_16px_40px_-10px_rgb(var(--w-ink)/0.32)] will-change-transform"
+      exit={exit ? { opacity: 0, scale: 1.04, pointerEvents: "none", transition: { duration: 0.42, delay: 0.08, ease: LEAVE } } : undefined}
+      className="fixed inset-0 z-200 overflow-hidden text-w-strong will-change-[transform,opacity]"
       style={SKY}
       role="status"
       aria-label="Loading Loka"
     >
-      <SplashBackdrop clock={clock} rise={rise} />
+      <SplashBackdrop clock={clock} rise={rise} exit={exit} />
 
       <div className="relative grid h-full place-items-center pb-[150px]">
         <motion.div
           initial={false}
-          exit={exit ? { opacity: 0, transform: "translateY(-0.75rem) scale(0.97)", transition: { duration: 0.16, ease: LEAVE } } : undefined}
+          exit={exit ? { opacity: 0, y: "-1.25rem", scale: 0.94, transition: { duration: 0.22, ease: LEAVE } } : undefined}
           className="flex flex-col items-center"
         >
           <div className="flex items-center gap-3.5">

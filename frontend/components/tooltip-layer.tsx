@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Keycap, shortcutKeys } from "@/components/world/keycap";
 import { tipWorthShowing } from "@/lib/tooltip-policy";
 
-type Tip = { text: string; x: number; y: number; side: "top" | "bottom"; open: boolean; glide: boolean };
+type Tip = { text: string; x: number; y: number; side: "top" | "bottom"; open: boolean; glide: boolean; full: boolean };
 
 const OPEN_DELAY = 500;
 const WARM_WINDOW = 300;
@@ -57,12 +57,18 @@ function visibleText(el: HTMLElement): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
+function clamped(el: HTMLElement): boolean {
+  const style = getComputedStyle(el);
+  return style.webkitLineClamp !== "none" && style.webkitLineClamp !== "" && el.scrollHeight > el.clientHeight + 1;
+}
+
 function cutOff(el: HTMLElement): boolean {
-  if (el.scrollWidth > el.clientWidth + 1) return true;
+  if (el.scrollWidth > el.clientWidth + 1 || clamped(el)) return true;
   const parts = el.querySelectorAll<HTMLElement>("*");
   for (let i = 0; i < parts.length && i < 24; i += 1) {
     const part = parts[i];
     if (part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).textOverflow === "ellipsis") return true;
+    if (clamped(part)) return true;
   }
   return false;
 }
@@ -88,7 +94,7 @@ export function TooltipLayer() {
       const below = r.top < 56;
       const glide = s.open;
       s.open = true;
-      setTip({ text, x: r.left + r.width / 2, y: below ? r.bottom + GAP : r.top - GAP, side: below ? "bottom" : "top", open: true, glide });
+      setTip({ text, x: r.left + r.width / 2, y: below ? r.bottom + GAP : r.top - GAP, side: below ? "bottom" : "top", open: true, glide, full: el.hasAttribute("data-tip-full") });
     };
 
     const close = () => {
@@ -196,8 +202,8 @@ export function TooltipLayer() {
   }, [tip]);
 
   if (!mounted) return null;
-  const view = tip ?? { text: "", x: 0, y: 0, side: "top" as const, open: false, glide: false };
-  const parts = tipParts(view.text);
+  const view = tip ?? { text: "", x: 0, y: 0, side: "top" as const, open: false, glide: false, full: false };
+  const parts = view.full ? { label: view.text, keys: null } : tipParts(view.text);
   return createPortal(
     <div
       ref={bubble}
@@ -208,7 +214,7 @@ export function TooltipLayer() {
       data-side={view.side}
       className={[
         "pointer-events-none fixed z-200 w-max max-w-[calc(100vw-16px)] overflow-hidden rounded-lg bg-w-invert px-2.5 py-1.5 text-w-xs font-medium leading-snug text-w-oninvert shadow-[0_8px_24px_-8px_rgb(0_0_0/0.5)] ring-1 ring-black/10",
-        "whitespace-nowrap",
+        view.full ? "max-w-[min(22rem,calc(100vw-16px))]! whitespace-normal" : "whitespace-nowrap",
         "data-[side=top]:-translate-y-full",
         "opacity-0 scale-[0.96] transition-[opacity,scale] duration-150 ease-w-out",
         "data-[open=true]:opacity-100 data-[open=true]:scale-[1]",
@@ -218,7 +224,7 @@ export function TooltipLayer() {
       ].join(" ")}
     >
       <span key={view.text} className="flex items-center gap-2 animate-tip-text motion-reduce:animate-none">
-        <span className="min-w-0 truncate">{parts.label}</span>
+        <span className={view.full ? "min-w-0" : "min-w-0 truncate"}>{parts.label}</span>
         {parts.keys && (
           <span className="flex shrink-0 items-center gap-0.5">
             {parts.keys.map((k, i) => (

@@ -200,7 +200,7 @@ export function StarterTeamCard({ agentCount, className }: { agentCount: number;
         })}
       </ul>
       <InfoNote className="mt-2.5">
-        Each one gets its own notes and one clear job, and only watches the pull requests and threads that matter to it. Remove any of them later.
+        Each one gets one clear job. Remove any of them later.
       </InfoNote>
       {error && <p role="alert" className="mt-3 rounded-lg bg-w-rose px-3 py-2 text-w-sm text-w-danger">{error}</p>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-x-4 gap-y-2">

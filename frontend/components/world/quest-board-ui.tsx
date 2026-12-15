@@ -15,7 +15,7 @@ import { runtimeName } from "@/lib/model-names";
 import { MessageToolbar } from "./message-row";
 import { HIGHLIGHT } from "./message-links";
 import { MAIN_TARGET, quoteProps, sendQuote } from "./quote";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_NEUTRAL, PILL_WARN } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_NEUTRAL, PILL_WARN, INPUT } from "./styles";
 import { Shimmer } from "./work-ui";
 import { EntityPicker } from "./entity-picker";
 import { UiCard } from "./lazy";
@@ -154,7 +154,7 @@ export function AddMember({
       agentsOnly={SOLO}
       ariaLabel={SOLO ? "Add an agent to this room" : "Add an agent or a person to this room"}
       triggerLabel={SOLO ? "Add an agent" : "Add an agent or person"}
-      className="w-full"
+      className="w-full border-w-violet/45 [&_svg]:text-w-violet"
       onSelect={(value) => void pick(value)}
     />
   );
@@ -349,7 +349,7 @@ export function ChangeThis({ onSend, label = "Change this" }: { onSend: (text: s
         }}
         aria-label="What should it be instead?"
         placeholder="What should it be instead?"
-        className={cn("min-w-0 flex-1 resize-none rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 py-2 text-w-sm text-w-text", FOCUS)}
+        className={cn(INPUT, "resize-none")}
       />
       <button type="submit" disabled={!text.trim() || busy} className={BTN_PRIMARY_SM}>
         {busy ? <Shimmer>Sending</Shimmer> : "Send"}
@@ -424,7 +424,7 @@ export function QuestionThread({
       data-message-id={q.id}
       aria-label={`${asker} asks ${to}`}
       {...quoteProps(`msg:${q.id}`, `Question in task "${questTitle}"`)}
-      className={cn("group relative max-w-[min(96%,44rem)] select-text rounded-xl border-2 border-w-line2 bg-w-card px-3.5 py-2.5 text-w-base shadow-[0_1px_0_rgb(var(--w-line))]", highlighted && HIGHLIGHT)}
+      className={cn("group relative w-full select-text rounded-xl border-2 border-w-line2 bg-w-card px-3.5 py-2.5 text-w-base shadow-[0_1px_0_rgb(var(--w-line))]", highlighted && HIGHLIGHT)}
     >
       <MessageToolbar actions={{ onQuote: quote, copy: pairQuote(thread, asker), link: q.id }} className="right-2" />
       <p className="flex flex-wrap items-center gap-1.5 text-w-xs text-w-muted">

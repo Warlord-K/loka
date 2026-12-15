@@ -460,7 +460,11 @@ fn build_window(app: &mut tauri::App) -> tauri::Result<()> {
             }
             true
         })
+        .visible(false)
         .build()?;
+    let dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
+    let sky = if dark { tauri::window::Color(22, 16, 24, 255) } else { tauri::window::Color(238, 246, 253, 255) };
+    let _ = window.set_background_color(Some(sky));
     window.show()?;
     Ok(())
 }

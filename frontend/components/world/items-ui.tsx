@@ -4,23 +4,23 @@ import { TabUnderline } from "./glide";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DndContext, DragOverlay, PointerSensor, closestCenter, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { AnimatePresence, motion } from "motion/react";
-import { Alarm, ArrowLeft, ArrowsOutLineHorizontal, CaretDown, Check, CheckSquareOffset, Copy, DotsSixVertical, LinkSimple, Notepad, PaintBucket, Plus, Robot, Trash } from "@phosphor-icons/react";
+import { Alarm, ArrowLeft, ArrowsOut, ArrowsOutLineHorizontal, CaretDown, CaretRight, Check, CheckSquareOffset, Copy, DotsSixVertical, LinkSimple, Notepad, PaintBucket, Plus, Trash, X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { guardedDetailLoader, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
+import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
 import { MODAL_MOTION, POPOVER_MOTION, SCRIM_MOTION } from "./motion";
 import { CollapsibleContent } from "./controls";
 import { Keys } from "./keycap";
 import { FilterField } from "./filter-field";
 import { TodoBoard } from "./todos-ui";
 import { ownsItem, ScopeToggle, useEveryone } from "./scope";
-import { EmptyStage, EmptyState, WindowHeader, ListEmpty } from "./settings-shell";
+import { EmptyStage, EmptyState, GHOST_ICON_BTN, WindowHeader, ListEmpty } from "./settings-shell";
 import { escapeTaken, takeEscape } from "@/lib/escape";
-import { WorldLinkButton, worldUrl } from "./message-links";
+import { LIST_PEEK, openWorldLink, WorldLinkButton, worldUrl } from "./message-links";
 import { quoteProps } from "./quote";
 import { InlineError } from "./error-ui";
 import { ListSkeleton } from "./skeleton";
@@ -97,28 +97,24 @@ function ReminderStack({ groups, now, by, canWrite, onArchive }: { groups: Timer
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        title="Agents' own reminders. They never ping you."
-        className={cn(CHUNKY, "relative flex h-8 shrink-0 items-center gap-1.5 bg-w-card px-2 text-w-sm font-medium hover:bg-w-sand @lg:px-2.5 pointer-coarse:h-10")}
+        title="Agent reminders"
+        className={cn("relative flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-w-sm font-medium text-w-text2 transition-colors duration-150 hover:bg-w-sand hover:text-w-strong aria-expanded:bg-w-sand aria-expanded:text-w-strong touch:h-10", FOCUS)}
       >
-        <span className="relative grid h-4 w-4 place-items-center">
-          {active.length > 1 && <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-md border border-w-ink bg-w-line" />}
-          <Robot size={14} weight="bold" className="relative" />
-        </span>
+        <Alarm size={15} weight="bold" />
         <span className="tabular-nums">{active.length}</span>
-        <span className="hidden @2xl:inline">agent {active.length === 1 ? "reminder" : "reminders"}</span>
-        <span className="sr-only @2xl:hidden">agent {active.length === 1 ? "reminder" : "reminders"}</span>
+        <span className="sr-only">agent {active.length === 1 ? "reminder" : "reminders"}</span>
       </button>
       <AnimatePresence>
         {open && (
-          <motion.div {...POPOVER_MOTION} className="absolute right-0 top-full z-30 mt-2 max-h-[60vh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-xl border-2 border-w-ink bg-w-paper p-2 shadow-[0_4px_0_rgb(var(--w-ink))] motion-reduce:transition-none">
-            <p className="px-1 pb-2 text-w-xs text-w-muted">Agents set these to check back on things themselves. They never ping you.</p>
+          <motion.div {...POPOVER_MOTION} className="absolute right-0 top-full z-30 mt-2 max-h-[60vh] w-[min(20rem,calc(100vw-1.5rem))] overflow-y-auto rounded-lg border border-w-line2 bg-w-paper p-1.5 shadow-[0_1px_2px_rgb(var(--w-ink)/0.1),0_12px_32px_-10px_rgb(var(--w-ink)/0.4)] motion-reduce:transition-none">
+            <p className="px-1.5 pb-1.5 pt-0.5 text-w-xs text-w-muted">Agents check back on these themselves. They never ping you.</p>
             {shown.length === 0 && <EmptyState icon={Alarm} title="Nothing ticking right now" description="When an agent sets a reminder to check back, it waits here." className="border-0 px-1" />}
-            <ul className="space-y-1.5">
+            <ul className="space-y-0.5">
               {shown.map((g, i) => (
                 <li
                   key={g.key}
                   style={{ zIndex: shown.length - i }}
-                  className={cn("relative flex items-center gap-2 rounded-lg border-2 border-w-line bg-w-field/80 px-2.5 py-1.5 text-w-sm", !g.active && "opacity-60")}
+                  className={cn("relative flex items-center gap-2 rounded-md px-2 py-1.5 text-w-sm hover:bg-w-sand/60", !g.active && "opacity-60")}
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{g.name}</span>
@@ -730,13 +726,13 @@ export function ListsPanel({
         actions={
           <>
             {focusId && (
-              <button type="button" onClick={() => { setView("lists"); (onNavigateList ?? onFocusChange)?.(null); }} aria-label="All lists" title="All lists" className={cn(BTN_SECONDARY, "w-8 px-0 @md:w-auto @md:px-3")}>
+              <button type="button" onClick={() => { setView("lists"); (onNavigateList ?? onFocusChange)?.(null); }} aria-label="All lists" title="All lists" className={cn(BTN_SECONDARY, "w-8 px-0! touch:w-10 @md:w-auto @md:px-3!")}>
                 <ArrowLeft size={14} weight="bold" />
                 <span className="sr-only @md:not-sr-only">All lists</span>
               </button>
             )}
             {focusId && focused?.kind === "timer" && (
-              <button type="button" onClick={() => void copyLink(worldUrl("list", focused.id))} title={linkCopied ? "Link copied" : "Copy link"} className={cn(BTN_SECONDARY, "w-8 px-0 @md:w-auto @md:px-3")} aria-label={linkCopied ? "Link copied" : `Copy link to ${focused.name}`}>
+              <button type="button" onClick={() => void copyLink(worldUrl("list", focused.id))} title={linkCopied ? "Link copied" : "Copy link"} className={cn(BTN_SECONDARY, "w-8 px-0! touch:w-10 @md:w-auto @md:px-3!")} aria-label={linkCopied ? "Link copied" : `Copy link to ${focused.name}`}>
                 {linkCopied ? <Check size={14} weight="bold" /> : <LinkSimple size={14} weight="bold" />}
                 <span className="sr-only @md:not-sr-only">{linkCopied ? "Copied" : "Copy link"}</span>
               </button>
@@ -751,13 +747,12 @@ export function ListsPanel({
                   setCreating(true);
                   setView("lists");
                 }}
-                className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")}
+                className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg:w-auto @lg:px-3!")}
               >
                 <Plus size={14} weight="bold" />
                 <span className="sr-only @lg:not-sr-only">New list</span>
               </button>
             )}
-            <ScopeToggle others={othersCount} className="hidden! @xl:inline-flex!" />
             <ReminderStack groups={reminders} now={now} by={by} canWrite={canWrite} onArchive={(...ids) => void archive(...ids)} />
             {sideToggle}
           </>
@@ -792,9 +787,13 @@ export function ListsPanel({
               {count > 0 && <span className={TAB_COUNT}>{count}</span>}
             </button>
           ))}
-          <div className="ml-auto flex shrink-0 items-center gap-2 self-center">
+          <div className="ml-auto flex shrink-0 items-center gap-2 self-center pl-2">
+            {!creating && !(shown === "todos" && todosFailed) && (
+              <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className="w-40 @2xl:w-56" />
+            )}
+            <ScopeToggle others={othersCount} className="group-data-tabs/app:hidden" />
             <div className="hidden items-center gap-2 group-data-tabs/app:flex">
-              <ScopeToggle others={othersCount} className="hidden! @xl:inline-flex!" />
+              <ScopeToggle others={othersCount} />
               <ReminderStack groups={reminders} now={now} by={by} canWrite={canWrite} onArchive={(...ids) => void archive(...ids)} />
               {canWrite && !listsEmptyHasCreate && (
                 <button
@@ -806,7 +805,7 @@ export function ListsPanel({
                     setCreating(true);
                     setView("lists");
                   }}
-                  className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")}
+                  className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg:w-auto @lg:px-3!")}
                 >
                   <Plus size={14} weight="bold" />
                   <span className="sr-only @lg:not-sr-only">New list</span>
@@ -823,10 +822,6 @@ export function ListsPanel({
             {itemError}
           </InlineError>
         )}
-        {!focusId && !creating && !(shown === "todos" && todosFailed) && <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
-          <FilterField value={filter} onChange={setFilter} placeholder={shown === "todos" ? "Filter to-dos" : "Filter lists"} className="min-w-36 max-w-64 flex-1" />
-          <ScopeToggle others={othersCount} className="ml-auto @xl:hidden" />
-        </div>}
         {focusId ? (
           focused === undefined ? (
             <div className="mx-auto w-full max-w-2xl">
@@ -982,4 +977,139 @@ export function ListsPanel({
       </AnimatePresence>
     </div>
   );
+}
+
+function ListPeek({ id, meId, canWrite, onClose }: { id: string; meId: string | null; canWrite: boolean; onClose: () => void }) {
+  const [list, setList] = useState<WorldItem | null | undefined>(undefined);
+  const [failed, setFailed] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const detailLoader = useRef(guardedDetailLoader()).current;
+  useEffect(() => {
+    const intent = detailLoader.begin();
+    void navigationDetails
+      .item(intent, id)
+      .then((found) => {
+        if (intent.current()) setList(found && found.kind === "list" ? found : null);
+      })
+      .catch(() => {
+        if (intent.current()) setList(null);
+      });
+    return () => detailLoader.invalidate();
+  }, [id, detailLoader]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || escapeTaken(e)) return;
+      takeEscape(e);
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  useEffect(() => box.current?.focus(), []);
+  const save = async (next: WorldItem, previous: WorldItem) => {
+    setList(next);
+    setFailed(false);
+    const updated = await worldApi.updateItem(next.id, { data: next.data }).catch(() => null);
+    if (updated) {
+      setList(updated);
+      window.dispatchEvent(new Event("world:items-stale"));
+    } else {
+      setList(previous);
+      setFailed(true);
+    }
+  };
+  const toggle = (index: number) => {
+    if (!list) return;
+    const entries = ((list.data.items as Entry[] | undefined) ?? []).map((e, i) => (i === index ? { ...e, done: !e.done } : e));
+    void save({ ...list, data: { ...list.data, items: entries } }, list);
+  };
+  const restyle = (change: Partial<NoteStyle>) => {
+    if (!list) return;
+    void save({ ...list, data: { ...list.data, note: { ...noteOf(list), ...change } } }, list);
+  };
+  const expand = () => {
+    onClose();
+    openWorldLink("list", id);
+  };
+  return (
+    <motion.div
+      {...SCRIM_MOTION}
+      className="fixed inset-0 z-40 grid place-items-center bg-w-scrim/40 p-3 sm:p-6"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <motion.div
+        {...MODAL_MOTION}
+        ref={box}
+        tabIndex={-1}
+        role="dialog"
+        aria-label={list?.name ?? "List"}
+        className={cn(MODAL, "flex max-h-[min(88dvh,46rem)] max-w-2xl flex-col overflow-hidden p-0 outline-hidden @container")}
+      >
+        <div className="flex h-12 shrink-0 items-center gap-1 border-b border-w-line pl-4 pr-2">
+          <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-w-sm">
+            <span className="flex shrink-0 items-center gap-1.5 text-w-muted">
+              <Notepad size={16} weight="duotone" />
+              Lists
+            </span>
+            <CaretRight size={12} weight="bold" className="shrink-0 text-w-faint" />
+            <span className="truncate font-semibold text-w-strong">{list?.name ?? "List"}</span>
+          </nav>
+          <button type="button" aria-label="Open in Lists" title="Open in Lists" onClick={expand} className={GHOST_ICON_BTN}>
+            <ArrowsOut size={16} weight="bold" />
+          </button>
+          <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />
+          <button type="button" onClick={onClose} aria-label="Close" title="Close (Esc)" className={GHOST_ICON_BTN}>
+            <X size={16} weight="bold" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-5 @xl:p-6">
+          {failed && (
+            <InlineError className="mb-3" onDismiss={() => setFailed(false)}>
+              Could not update that list. Try again.
+            </InlineError>
+          )}
+          {list === undefined ? (
+            <ListSkeleton rows={4} label="Opening list" />
+          ) : list === null ? (
+            <EmptyState icon={Notepad} title="List unavailable" description="It may have been removed or shared with someone else." />
+          ) : (
+            <StickyNote
+              list={list}
+              index={0}
+              meId={meId}
+              canWrite={canWrite && ownsItem(list, meId)}
+              dragging={null}
+              onToggle={toggle}
+              onRestyle={restyle}
+              onArchive={() => {
+                void worldApi
+                  .updateItem(list.id, { status: "archived", group: true })
+                  .then(() => {
+                    window.dispatchEvent(new Event("world:items-stale"));
+                    onClose();
+                  })
+                  .catch(() => setFailed(true));
+              }}
+            />
+          )}
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+export function ListPeekHost({ meId, canWrite }: { meId: string | null; canWrite: boolean }) {
+  const [id, setId] = useState<string | null>(null);
+  useEffect(() => {
+    const open = (e: Event) => {
+      const wanted = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (wanted) setId(wanted);
+    };
+    window.addEventListener(LIST_PEEK, open);
+    return () => window.removeEventListener(LIST_PEEK, open);
+  }, []);
+  const close = useCallback(() => setId(null), []);
+  return <AnimatePresence>{id && <ListPeek key={id} id={id} meId={meId} canWrite={canWrite} onClose={close} />}</AnimatePresence>;
 }

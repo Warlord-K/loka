@@ -54,7 +54,10 @@ const TRANSCRIPT_GONE: &str = "[memory handoff] The saved transcript of your ear
 const FOLDERS_FILE: &str = "folders.json";
 const SHELL_CANCEL_CHECK: Duration = Duration::from_secs(2);
 const CHAT_KINDS: [&str; 7] = ["turn", "aside", "direct", "quick", "action", "script", "check"];
-const WORK_KINDS: [&str; 4] = ["task", "followup", "review", "publish"];
+const WORK_KINDS: [&str; 3] = ["task", "followup", "review"];
+const PUBLISH_KINDS: [&str; 1] = ["publish"];
+const DISK_GATED_KINDS: [&str; 4] = ["task", "followup", "review", "publish"];
+const PUBLISH_SLOTS: usize = 2;
 const MCP_SOCKET: &str = "leases/mcp.sock";
 
 static ACTIVE_MCP_SOCKET: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -866,10 +869,13 @@ async fn wake_stream(api: Arc<dyn RunnerTransport>, wake: Arc<Notify>, nudge: Ar
     }
 }
 
-fn claimable_kinds(chat_open: bool, work_open: bool) -> Vec<String> {
+fn claimable_kinds(chat_open: bool, work_open: bool, publish_open: bool) -> Vec<String> {
     let mut kinds = Vec::new();
     if chat_open {
         kinds.extend(CHAT_KINDS.map(String::from));
+    }
+    if publish_open {
+        kinds.extend(PUBLISH_KINDS.map(String::from));
     }
     if work_open {
         kinds.extend(WORK_KINDS.map(String::from));
@@ -1013,6 +1019,7 @@ async fn runner_loop(
 ) -> Result<()> {
     let chat = Arc::new(Semaphore::new(budget.chat_slots));
     let work = Arc::new(Semaphore::new(budget.work_slots));
+    let publishes = Arc::new(Semaphore::new(PUBLISH_SLOTS));
     let shells = Arc::new(Semaphore::new(2));
     let terminals = Arc::new(Semaphore::new(loka_shared::terminal::max_per_device().max(1) as usize));
     let views = Arc::new(Semaphore::new(loka_shared::terminal::max_views_per_device().max(1) as usize));
@@ -1082,6 +1089,7 @@ async fn runner_loop(
         let mut slots = SlotReservations::reserve(
             &chat,
             &work,
+            &publishes,
             &shells,
             &terminals,
             &views,
@@ -1228,7 +1236,7 @@ async fn runner_loop(
         }
 
         if let Some(job) = polled.job {
-            let permit = slots.take_job_permit(&job.kind, &chat, &work).await?;
+            let permit = slots.take_job_permit(&job.kind, &chat, &work, &publishes).await?;
             let lane = outbox.lane(job.lease_id);
             let (api, root, storage, warm, freed, running, active_progress, nudge) = (
                 api.clone(),
@@ -1772,6 +1780,7 @@ struct SlotDemand {
 struct SlotReservations {
     chat: Option<tokio::sync::OwnedSemaphorePermit>,
     work: Option<tokio::sync::OwnedSemaphorePermit>,
+    publish: Option<tokio::sync::OwnedSemaphorePermit>,
     shell: Option<tokio::sync::OwnedSemaphorePermit>,
     terminal: Option<tokio::sync::OwnedSemaphorePermit>,
     view: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -1783,6 +1792,7 @@ impl SlotReservations {
     fn reserve(
         chat: &Arc<Semaphore>,
         work: &Arc<Semaphore>,
+        publishes: &Arc<Semaphore>,
         shells: &Arc<Semaphore>,
         terminals: &Arc<Semaphore>,
         views: &Arc<Semaphore>,
@@ -1810,19 +1820,21 @@ impl SlotReservations {
         }
         let mut chat_permit = None;
         let mut work_permit = None;
+        let mut publish_permit = None;
         if uids > 0 {
             chat_permit = chat.clone().try_acquire_owned().ok();
             if !demand.disk_low {
                 work_permit = work.clone().try_acquire_owned().ok();
+                publish_permit = publishes.clone().try_acquire_owned().ok();
             }
         }
         let pr_check = if demand.beat { pr_checks.clone().try_acquire_owned().ok() } else { None };
-        Self { chat: chat_permit, work: work_permit, shell, terminal, view, pr_check }
+        Self { chat: chat_permit, work: work_permit, publish: publish_permit, shell, terminal, view, pr_check }
     }
 
     fn kinds(&self) -> Vec<String> {
-        if self.chat.is_some() || self.work.is_some() {
-            claimable_kinds(self.chat.is_some(), self.work.is_some())
+        if self.chat.is_some() || self.work.is_some() || self.publish.is_some() {
+            claimable_kinds(self.chat.is_some(), self.work.is_some(), self.publish.is_some())
         } else {
             Vec::new()
         }
@@ -1833,13 +1845,18 @@ impl SlotReservations {
         kind: &str,
         chat: &Arc<Semaphore>,
         work: &Arc<Semaphore>,
+        publishes: &Arc<Semaphore>,
     ) -> Result<tokio::sync::OwnedSemaphorePermit> {
-        let is_chat = CHAT_KINDS.contains(&kind);
-        if is_chat {
+        if CHAT_KINDS.contains(&kind) {
             if let Some(permit) = self.chat.take() {
                 return Ok(permit);
             }
             Ok(chat.clone().acquire_owned().await?)
+        } else if PUBLISH_KINDS.contains(&kind) {
+            if let Some(permit) = self.publish.take() {
+                return Ok(permit);
+            }
+            Ok(publishes.clone().acquire_owned().await?)
         } else {
             if let Some(permit) = self.work.take() {
                 return Ok(permit);
@@ -1921,7 +1938,7 @@ impl LeaseKeeper {
                     first = false;
                     heartbeat.tick().await;
                 } else {
-                    let watch_nudge = task_steer.lock().unwrap().is_some() || WORK_KINDS.contains(&config.job_kind.as_str());
+                    let watch_nudge = task_steer.lock().unwrap().is_some() || DISK_GATED_KINDS.contains(&config.job_kind.as_str());
                     tokio::select! {
                         _ = heartbeat.tick() => {}
                         _ = task_nudge.notified(), if watch_nudge => {
@@ -2116,7 +2133,7 @@ async fn execute_job(
     };
     let event_drain_ref = &mut event_drain;
     let mut execution = Box::pin(async move {
-        if WORK_KINDS.contains(&job_ref.kind.as_str()) {
+        if DISK_GATED_KINDS.contains(&job_ref.kind.as_str()) {
             workspaces::guard(api.as_ref(), root).await?;
         }
         let _active = workspaces::activate(root, job_ref.lease_id, &job_ref.workspace.key);
@@ -3071,17 +3088,21 @@ async fn script_schedule_job(root: &Path, job: &RunnerJob) -> Result<ExecutionOu
     use loka_shared::script_schedules::ScriptResult;
     let outcome = match job.script_schedule.as_ref() {
         Some(script_job) => {
-            if let Some(policy) = crate::cmd_hub::policy_for_lease(job.lease_id).or_else(|| job.command_rules.clone()) {
-                if let Err(blocked) = loka_shared::command_rules::check(&policy, &script_job.spec.command) {
-                    ScriptResult::failed(format!("Loka blocked this command: {blocked}"))
-                } else {
-                    crate::script_schedules::run_with(script_job, Some(&root.join("workspaces")), &job.environment).await
-                }
+            let blocked = crate::cmd_hub::policy_for_lease(job.lease_id)
+                .or_else(|| job.command_rules.clone())
+                .and_then(|policy| loka_shared::command_rules::check(&policy, &script_job.spec.command).err());
+            if let Some(blocked) = blocked {
+                ScriptResult::terminal_failure(format!("Loka blocked this command: {blocked}"))
             } else {
+                if job.workspace.repo.is_none()
+                    && script_job.spec.cwd.as_deref() == Some(job.workspace.key.as_str())
+                {
+                    let _ = prepare_workspace(root, &job.workspace).await;
+                }
                 crate::script_schedules::run_with(script_job, Some(&root.join("workspaces")), &job.environment).await
             }
         }
-        None => ScriptResult::failed("this job carried no script schedule"),
+        None => ScriptResult::terminal_failure("this job carried no script schedule"),
     };
     Ok(ExecutionOutcome {
         result: crate::cli::CliResult {
@@ -5177,13 +5198,14 @@ mod tests {
 
     #[test]
     fn a_full_disk_claims_chat_but_no_work_until_there_is_room() {
-        let work: Vec<String> = WORK_KINDS.map(String::from).to_vec();
-        let low = claimable_kinds(true, false);
-        assert!(!low.is_empty() && low.iter().all(|kind| !work.contains(kind)), "chat turns still run: {low:?}");
-        let room = claimable_kinds(true, true);
-        assert!(work.iter().all(|kind| room.contains(kind)), "every work kind is claimed again once there is room: {room:?}");
-        assert!(claimable_kinds(false, false).is_empty());
-        assert_eq!(claimable_kinds(false, true), work, "a busy chat lane does not hold back work");
+        let disk_gated: Vec<String> = DISK_GATED_KINDS.map(String::from).to_vec();
+        let low = claimable_kinds(true, false, false);
+        assert!(!low.is_empty() && low.iter().all(|kind| !disk_gated.contains(kind)), "chat turns still run: {low:?}");
+        let room = claimable_kinds(true, true, true);
+        assert!(disk_gated.iter().all(|kind| room.contains(kind)), "every work and publish kind is claimed again once there is room: {room:?}");
+        assert!(claimable_kinds(false, false, false).is_empty());
+        assert_eq!(claimable_kinds(false, true, false), WORK_KINDS.map(String::from).to_vec(), "a busy chat lane does not hold back work");
+        assert_eq!(claimable_kinds(false, false, true), PUBLISH_KINDS.map(String::from).to_vec(), "busy LLM work slots never hold back publish");
     }
 
     #[test]
@@ -6153,6 +6175,7 @@ providers:
     async fn slot_reservations_prevent_overclaiming_and_gate_work_on_disk_low() {
         let chat = Arc::new(Semaphore::new(2));
         let work = Arc::new(Semaphore::new(1));
+        let publishes = Arc::new(Semaphore::new(1));
         let shells = Arc::new(Semaphore::new(1));
         let terminals = Arc::new(Semaphore::new(1));
         let views = Arc::new(Semaphore::new(1));
@@ -6161,6 +6184,7 @@ providers:
         let mut reserved = SlotReservations::reserve(
             &chat,
             &work,
+            &publishes,
             &shells,
             &terminals,
             &views,
@@ -6168,17 +6192,21 @@ providers:
             SlotDemand { uids: 4, disk_low: false, beat: true, shell_claims: true, terminal_claims: true, shells_on: true },
         );
         assert!(reserved.kinds().iter().any(|k| k == "followup"));
+        assert!(reserved.kinds().iter().any(|k| k == "publish"));
         assert!(reserved.kinds().iter().any(|k| k == "turn"));
         assert_eq!(work.available_permits(), 0, "work permit reserved before poll");
+        assert_eq!(publishes.available_permits(), 0, "publish permit reserved before poll");
         assert_eq!(chat.available_permits(), 1, "chat permit reserved before poll");
-        let taken = reserved.take_job_permit("followup", &chat, &work).await.unwrap();
+        let taken = reserved.take_job_permit("followup", &chat, &work, &publishes).await.unwrap();
         drop(reserved);
         assert_eq!(chat.available_permits(), 2, "unused chat permit released immediately");
+        assert_eq!(publishes.available_permits(), 1, "unused publish permit released immediately");
         assert_eq!(work.available_permits(), 0, "claimed work permit stays held");
 
-        let busy_slots = SlotReservations::reserve(
+        let mut busy_slots = SlotReservations::reserve(
             &chat,
             &work,
+            &publishes,
             &shells,
             &terminals,
             &views,
@@ -6186,13 +6214,18 @@ providers:
             SlotDemand { uids: 4, disk_low: false, beat: false, shell_claims: false, terminal_claims: false, shells_on: false },
         );
         assert!(!busy_slots.kinds().iter().any(|k| k == "followup"), "exhausted work lane cannot claim followup");
+        assert!(busy_slots.kinds().iter().any(|k| k == "publish"), "exhausted LLM work lane still claims publish");
         assert!(busy_slots.kinds().iter().any(|k| k == "turn"), "open chat lane can still claim turn");
+        let taken_publish = busy_slots.take_job_permit("publish", &chat, &work, &publishes).await.unwrap();
         drop(busy_slots);
+        assert_eq!(publishes.available_permits(), 0, "claimed publish permit stays held");
+        drop(taken_publish);
         drop(taken);
 
         let low_disk = SlotReservations::reserve(
             &chat,
             &work,
+            &publishes,
             &shells,
             &terminals,
             &views,
@@ -6200,6 +6233,7 @@ providers:
             SlotDemand { uids: 4, disk_low: true, beat: false, shell_claims: false, terminal_claims: false, shells_on: false },
         );
         assert!(!low_disk.kinds().iter().any(|k| k == "task"), "disk_low blocks work claims");
+        assert!(!low_disk.kinds().iter().any(|k| k == "publish"), "disk_low blocks publish claims");
         assert!(low_disk.kinds().iter().any(|k| k == "turn"), "disk_low still permits chat");
     }
 
@@ -7176,10 +7210,42 @@ providers:
         let outcome = script_schedule_job(&dir, &job).await.expect("script_schedule_job returns outcome");
         let result = loka_shared::script_schedules::ScriptResult::from_output(&outcome.result.output).expect("valid ScriptResult");
         assert_eq!(result.exit_code, -1);
+        assert!(result.terminal, "blocked command must fail terminally: {result:?}");
         assert!(
             result.error.as_deref().unwrap_or("").contains("Loka blocked this command"),
             "expected command rule block, got {result:?}"
         );
+
+        let non_repo_key = format!("tasks/{}/notes", Uuid::new_v4());
+        let mut non_repo_job = quest_job(loka_shared::script_schedules::KIND);
+        non_repo_job.workspace.key = non_repo_key.clone();
+        non_repo_job.workspace.repo = None;
+        non_repo_job.script_schedule = Some(loka_shared::script_schedules::ScriptJob {
+            schedule_id: Uuid::new_v4(),
+            spec: loka_shared::script_schedules::ScriptSpec::validated("pwd", Some(&non_repo_key), Some(10), None).unwrap(),
+            previous_hash: None,
+        });
+        let non_repo_out = script_schedule_job(&dir, &non_repo_job).await.expect("non-repo script job");
+        let non_repo_res = loka_shared::script_schedules::ScriptResult::from_output(&non_repo_out.result.output).expect("valid ScriptResult");
+        assert!(
+            dir.join("workspaces").join(&non_repo_key).is_dir(),
+            "non-repo session workspace should be prepared without matching a hardcoded directory name: {non_repo_res:?}"
+        );
+
+        let missing_repo_key = format!("tasks/{}/infra", Uuid::new_v4());
+        let mut missing_repo_job = quest_job(loka_shared::script_schedules::KIND);
+        missing_repo_job.workspace.key = missing_repo_key.clone();
+        missing_repo_job.workspace.repo = Some("fal-ai/infra".into());
+        missing_repo_job.script_schedule = Some(loka_shared::script_schedules::ScriptJob {
+            schedule_id: Uuid::new_v4(),
+            spec: loka_shared::script_schedules::ScriptSpec::validated("pwd", Some(&missing_repo_key), Some(10), None).unwrap(),
+            previous_hash: None,
+        });
+        let repo_out = script_schedule_job(&dir, &missing_repo_job).await.expect("missing repo script job");
+        let repo_res = loka_shared::script_schedules::ScriptResult::from_output(&repo_out.result.output).expect("valid ScriptResult");
+        assert_eq!(repo_res.exit_code, -1, "{repo_res:?}");
+        assert!(repo_res.terminal, "missing repo dir must fail terminally: {repo_res:?}");
+        assert!(!dir.join("workspaces").join(&missing_repo_key).exists(), "must never create a fake empty repo directory");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

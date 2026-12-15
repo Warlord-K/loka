@@ -270,10 +270,10 @@ export function FileTree({
       <div className="flex h-9 items-center justify-between border-b border-w-term-line px-3">
         <span className={cn(PIXEL, "text-w-xs text-w-term-text")}>Explorer</span>
         <span className="flex items-center gap-0.5 text-w-term-dim">
-          <button type="button" aria-label="New file" title="New file" onClick={() => setDraft({ mode: "file", dir: selectedDir, value: "" })} className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor">
+          <button type="button" aria-label="New file" title="New file" onClick={() => setDraft({ mode: "file", dir: selectedDir, value: "" })} className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor touch:h-9 touch:w-9">
             <FilePlus size={14} />
           </button>
-          <button type="button" aria-label="New folder" title="New folder" onClick={() => setDraft({ mode: "folder", dir: selectedDir, value: "" })} className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor">
+          <button type="button" aria-label="New folder" title="New folder" onClick={() => setDraft({ mode: "folder", dir: selectedDir, value: "" })} className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor touch:h-9 touch:w-9">
             <FolderPlus size={14} />
           </button>
           <button
@@ -283,7 +283,7 @@ export function FileTree({
             onClick={() => {
               for (const dir of loaded.current) void load(dir);
             }}
-            className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor"
+            className="grid h-7 w-7 place-items-center rounded-md hover:bg-w-term-raise hover:text-w-term-text focus-visible:outline-1 focus-visible:outline-w-term-cursor touch:h-9 touch:w-9"
           >
             <ArrowsClockwise size={14} />
           </button>

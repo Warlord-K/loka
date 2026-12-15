@@ -2,13 +2,14 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Glide from "./glide";
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { CaretLeft, CaretRight, Info, MagnifyingGlass, Tray, X, type Icon } from "@phosphor-icons/react";
+import { LayoutGroup, motion } from "motion/react";
+import { ArrowSquareOut, BookOpenText, CaretLeft, CaretRight, Info, MagnifyingGlass, Tray, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
+import { SOLO } from "@/lib/edition";
 import { useTabTitle } from "./tab-title";
-import { APP_HIDE, EASE, FOCUS, PIXEL, WINDOW } from "./styles";
+import { APP_HIDE, BTN_SECONDARY_SM, EASE, FIELD, FIELD_FOCUS_WITHIN, FOCUS, PIXEL, VIEW_BAR, WINDOW, SIDEBAR_BAR } from "./styles";
 import { CollapsibleContent } from "./controls";
-import { EASE_SMOOTH, SEGMENT_SPRING } from "./motion";
+import { SEGMENT_SPRING } from "./motion";
 import { Keycap } from "./keycap";
 import { scrollWithin } from "@/lib/scroll";
 import { Shimmer } from "./shimmer";
@@ -37,8 +38,8 @@ export interface SettingsNavItem {
   badge?: React.ReactNode;
 }
 
-export const CLOSE_BTN = `grid h-8 w-8 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-card text-w-text shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,box-shadow,background-color] ${EASE} hover:bg-w-sand active:translate-y-[2px] active:shadow-none disabled:pointer-events-none disabled:opacity-50 motion-reduce:transform-none pointer-coarse:h-10 pointer-coarse:w-10 ${FOCUS}`;
-export const GHOST_ICON_BTN = `grid h-8 w-8 shrink-0 place-items-center rounded-lg text-w-muted transition-colors ${EASE} hover:bg-w-sand hover:text-w-strong disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:w-10 ${FOCUS} focus-visible:ring-offset-0`;
+export const CLOSE_BTN = `grid h-8 w-8 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-card text-w-text shadow-[0_2px_0_rgb(var(--w-ink))] transition-[transform,translate,scale,rotate,box-shadow,background-color] ${EASE} hover:bg-w-sand active:translate-y-[2px] active:shadow-none disabled:pointer-events-none disabled:opacity-50 motion-reduce:transform-none touch:h-10 touch:w-10 ${FOCUS}`;
+export const GHOST_ICON_BTN = `grid h-8 w-8 shrink-0 place-items-center rounded-lg text-w-muted transition-colors ${EASE} hover:bg-w-sand hover:text-w-strong disabled:opacity-50 touch:h-10 touch:w-10 ${FOCUS} focus-visible:ring-offset-0`;
 
 export function CloseButton({ onClose, label = "Close", title, className }: { onClose: () => void; label?: string; title?: string; className?: string }) {
   return (
@@ -114,19 +115,19 @@ export function WindowHeader({
   return (
     <header
       className={cn(
-        "flex shrink-0 items-center gap-3 border-b-2 border-dashed border-w-line2 px-4 py-3.5 sm:px-5 group-data-app/app:h-15 group-data-app/app:gap-2.5 group-data-app/app:px-4 group-data-app/app:py-0 sm:group-data-app/app:px-5",
+        "flex shrink-0 items-center gap-3 border-b border-w-line px-4 py-3.5 sm:px-5 group-data-app/app:h-15 group-data-app/app:gap-2.5 group-data-app/app:px-4 group-data-app/app:py-0 sm:group-data-app/app:px-5 max-md:h-14! max-md:gap-2.5! max-md:border-solid! max-md:border-w-line! max-md:bg-w-paper max-md:py-0! max-md:pl-4! max-md:pr-3!",
         bare ? "group-data-tabs/app:sr-only" : "group-data-tabs/app:h-auto group-data-tabs/app:border-b-0 group-data-tabs/app:pt-3 group-data-tabs/app:pb-2",
         className,
       )}
     >
       {leading}
       {HeadIcon && (
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-aqua text-w-link shadow-[0_2px_0_rgb(var(--w-ink))] group-data-app/app:h-8 group-data-app/app:w-8 group-data-app/app:shadow-none group-data-tabs/app:hidden">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border-2 border-w-ink bg-w-aqua text-w-link shadow-[0_2px_0_rgb(var(--w-ink))] group-data-app/app:h-8 group-data-app/app:w-8 group-data-app/app:shadow-none group-data-tabs/app:hidden max-md:hidden!">
           <HeadIcon size={18} weight="duotone" />
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <h2 title={typeof subtitle === "string" ? subtitle : undefined} className={cn(PIXEL, "truncate text-w-xl leading-tight text-w-strong group-data-app/app:text-w-lg group-data-tabs/app:sr-only")}>{title}</h2>
+        <h2 title={typeof subtitle === "string" ? subtitle : undefined} className={cn(PIXEL, "truncate text-w-xl leading-tight text-w-strong group-data-app/app:text-w-lg group-data-tabs/app:sr-only max-md:text-w-xl!")}>{title}</h2>
         {subtitle && <p className="mt-0.5 line-clamp-2 text-w-sm text-w-text2 sm:line-clamp-1 group-data-app/app:hidden">{subtitle}</p>}
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
@@ -159,7 +160,7 @@ export function SettingsShell({
   children: React.ReactNode;
 }) {
   const current = items.find((i) => i.id === active) ?? items[0];
-  useTabTitle(current ? `${title} · ${current.label}` : title);
+  useTabTitle(title);
   const [level, setLevel] = useState<"menu" | "page">(startOnPage ? "page" : "menu");
   const [moved, setMoved] = useState(false);
   useEffect(() => {
@@ -214,10 +215,10 @@ export function SettingsShell({
 
   return (
     <div role="dialog" aria-modal="true" aria-label={title} className={cn(WINDOW, "@container pointer-events-auto mx-auto flex h-full w-full overflow-hidden")}>
-      <nav aria-label={`${title} sections`} className="hidden w-52 shrink-0 flex-col border-r-2 border-w-line bg-w-sand/50 @2xl:flex @5xl:w-64">
-        <div className="p-3">
-          <label className="flex h-10 items-center gap-2 rounded-lg border-2 border-w-line2 bg-w-paper px-2.5 transition-[border-color,box-shadow] duration-150 ease-w-out focus-within:border-w-ink focus-within:shadow-[0_2px_0_rgb(var(--w-ink))]">
-            <MagnifyingGlass size={15} weight="bold" className="shrink-0 text-w-muted" />
+      <nav aria-label={`${title} sections`} className="hidden w-52 shrink-0 flex-col border-r border-w-line bg-w-sand/50 @2xl:flex @5xl:w-64">
+        <div className={SIDEBAR_BAR}>
+          <label className={cn("flex h-8 min-w-0 flex-1 cursor-text items-center gap-2 px-2.5", FIELD, FIELD_FOCUS_WITHIN)}>
+            <MagnifyingGlass size={14} weight="bold" className="shrink-0 text-w-muted" />
             <input
               ref={searchRef}
               value={query}
@@ -240,7 +241,7 @@ export function SettingsShell({
             {!query && <Keycap size="sm">/</Keycap>}
           </label>
         </div>
-        <div ref={navList} className="relative min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4 pt-4 [&_button]:scroll-my-3">
+        <div ref={navList} className="scrollbar-hover relative min-h-0 flex-1 space-y-4 overflow-y-auto px-3 pb-4 pt-1 [&_button]:scroll-my-3">
           <Glide hover=".nav-off" className="rounded-lg bg-w-paper/70" />
           {groups.length === 0 && <ListEmpty search>Nothing matches.</ListEmpty>}
           <LayoutGroup id={navLayoutId}>
@@ -261,15 +262,15 @@ export function SettingsShell({
                         data-side={item.id}
                         aria-current={on ? "page" : undefined}
                         className={cn(
-                          "relative isolate flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm transition-colors",
+                          "relative isolate flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-w-sm transition-colors",
                           EASE,
                           FOCUS,
                           "focus-visible:ring-offset-0",
                           on ? "font-semibold text-w-strong" : "nav-off font-medium text-w-text2 hover:text-w-text",
                         )}
                       >
-                        {on && <motion.span layoutId="settings-nav-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-lg bg-w-paper ring-2 ring-inset ring-w-line2" />}
-                        <item.icon size={17} weight={on ? "duotone" : "bold"} className={cn("shrink-0", on ? "text-w-link" : "text-w-muted")} />
+                        {on && <motion.span layoutId="settings-nav-pill" transition={SEGMENT_SPRING} aria-hidden className="pointer-events-none absolute inset-0 -z-10 rounded-lg bg-w-paper ring-1 ring-inset ring-w-line2" />}
+                        <item.icon size={16} weight={on ? "duotone" : "bold"} className={cn("shrink-0", on ? "text-w-link" : "text-w-muted")} />
                         <span className="min-w-0 flex-1 truncate">{item.label}</span>
                         {item.badge}
                       </button>
@@ -285,14 +286,14 @@ export function SettingsShell({
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b-2 border-w-line bg-w-paper/90 pl-4 pr-3 @2xl:pl-8">
+        <header className={cn(VIEW_BAR, "gap-2.5 bg-w-paper pl-4 pr-3 @2xl:pl-8")}>
           {level === "page" && (
             <button type="button" onClick={backToMenu} aria-label={`Back to ${title}`} className={cn("-ml-2 grid h-10 w-10 shrink-0 place-items-center rounded-lg text-w-text transition-colors hover:bg-w-sand active:bg-w-sand @2xl:hidden", FOCUS, "focus-visible:ring-offset-0")}>
               <CaretLeft size={18} weight="bold" />
             </button>
           )}
           <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
-            <ol className="flex min-w-0 items-center gap-2 text-w-base">
+            <ol className={cn(PIXEL, "flex min-w-0 items-center gap-2 text-w-xl leading-tight @2xl:font-sans @2xl:text-w-base @2xl:font-normal @2xl:tracking-normal")}>
               <li className={cn("shrink-0", level === "page" && "hidden @2xl:block")}>
                 <button type="button" onClick={() => onSelect(items[0].id)} className={cn("rounded transition-colors hover:text-w-text", level === "menu" ? "font-semibold text-w-strong @2xl:font-normal @2xl:text-w-muted" : "text-w-muted", FOCUS, "focus-visible:ring-offset-0")}>
                   {title}
@@ -312,7 +313,7 @@ export function SettingsShell({
         {level === "menu" && (
           <div key="menu" className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto @2xl:hidden", moved && "motion-safe:animate-w-pop-in")} aria-label={`${title} sections`}>
             <div className="px-4 pb-2 pt-4">
-              <label className="flex h-11 items-center gap-2 rounded-xl border-2 border-w-line2 bg-w-field px-3 focus-within:border-w-ink">
+              <label className={cn("flex h-10 cursor-text items-center gap-2 px-3", FIELD, FIELD_FOCUS_WITHIN)}>
                 <MagnifyingGlass size={16} weight="bold" className="shrink-0 text-w-muted" />
                 <input
                   value={query}
@@ -356,17 +357,12 @@ export function SettingsShell({
         )}
 
         <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto", level === "menu" ? "hidden @2xl:block" : moved && "motion-safe:animate-w-push-in @2xl:animate-none")}>
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
+            <div
               key={current.id}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1, transition: { duration: 0.18, ease: EASE_SMOOTH } }}
-              exit={{ opacity: 0, transition: { duration: 0.1, ease: EASE_SMOOTH } }}
-              className={cn("mx-auto w-full space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8", wide ? "max-w-6xl @7xl:max-w-7xl" : "max-w-3xl @7xl:max-w-5xl", flow && "@5xl:max-w-6xl @5xl:columns-2 @5xl:gap-10 @5xl:space-y-0 @5xl:*:mb-8 @5xl:*:break-inside-avoid @5xl:[&>*:has(table)]:[column-span:all] @5xl:[&>*:has([data-wide])]:[column-span:all] @5xl:[&>*:only-child]:[column-span:all]")}
+              className={cn("motion-safe:animate-w-fade mx-auto w-full space-y-8 px-4 pb-10 pt-6 @2xl:px-8 @2xl:pt-8", wide ? "max-w-6xl @7xl:max-w-7xl" : "max-w-3xl @7xl:max-w-5xl", flow && "@5xl:max-w-6xl @5xl:columns-2 @5xl:gap-10 @5xl:space-y-0 @5xl:*:mb-8 @5xl:*:break-inside-avoid @5xl:[&>*:has(table)]:[column-span:all] @5xl:[&>*:has([data-wide])]:[column-span:all] @5xl:[&>*:only-child]:[column-span:all]")}
             >
               {children}
-            </motion.div>
-          </AnimatePresence>
+            </div>
         </div>
       </div>
     </div>
@@ -411,12 +407,14 @@ export function Loaded({
 export function SettingsGroup({ title, description, action, children, id }: { title?: string; description?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode; id?: string }) {
   return (
     <section id={id} className="space-y-3">
-      {(title || action) && (
-        <div className="flex items-end gap-3 px-1">
-          <div className="min-w-0 flex-1">
-            {title && <h3 className="text-w-md font-semibold tracking-[-0.01em] text-w-strong">{title}</h3>}
-            {description && <p className="mt-0.5 max-w-prose text-w-sm leading-relaxed text-w-muted">{description}</p>}
-          </div>
+      {(title || description || action) && (
+        <div className={cn("flex gap-3 px-1", title ? "items-end" : "items-center")}>
+          {(title || description) && (
+            <div className="min-w-0 flex-1">
+              {title && <h3 className="text-w-base font-semibold tracking-[-0.01em] text-w-strong">{title}</h3>}
+              {description && <p className={cn("max-w-prose text-w-sm leading-snug text-w-muted", title && "mt-0.5")}>{description}</p>}
+            </div>
+          )}
           {action}
         </div>
       )}
@@ -426,19 +424,19 @@ export function SettingsGroup({ title, description, action, children, id }: { ti
 }
 
 export function SettingsCard({ children, className, rows = false }: { children: React.ReactNode; className?: string; rows?: boolean }) {
-  return <div className={cn("overflow-hidden rounded-xl border-2 border-w-line bg-w-card/75 shadow-[0_1px_0_rgb(var(--w-line))]", rows ? "divide-y divide-w-line/80" : "p-4", className)}>{children}</div>;
+  return <div className={cn("overflow-hidden rounded-xl border border-w-line2/70 bg-w-card/75 shadow-[0_1px_2px_rgb(var(--w-ink)/0.04)]", rows ? "divide-y divide-w-line/80" : "p-4", className)}>{children}</div>;
 }
 
 export function SettingsRow({ title, description, control, children, htmlFor }: { title: React.ReactNode; description?: React.ReactNode; control?: React.ReactNode; children?: React.ReactNode; htmlFor?: string }) {
   const Label = htmlFor ? "label" : "div";
   return (
-    <div className="px-4 py-3.5 transition-colors hover:bg-w-sand/20">
-      <div className="flex flex-col gap-2.5 @lg:flex-row @lg:items-center @lg:justify-between @lg:gap-6">
-        <Label htmlFor={htmlFor} className="min-w-0 flex-1">
-          <span className="block text-w-sm font-semibold text-w-strong">{title}</span>
-          {description && <span className="mt-0.5 block max-w-prose text-w-xs leading-relaxed text-w-muted">{description}</span>}
+    <div className="px-4 py-3">
+      <div className="flex flex-col gap-2.5 @lg:flex-row @lg:flex-wrap @lg:items-center @lg:justify-between @lg:gap-x-6 @lg:gap-y-2.5">
+        <Label htmlFor={htmlFor} className="min-w-0 flex-1 @lg:flex-[1_1_14rem]">
+          <span className="block text-w-sm font-medium text-w-strong">{title}</span>
+          {description && <span className="mt-0.5 block max-w-prose text-w-xs leading-snug text-w-muted">{description}</span>}
         </Label>
-        {control && <div className="flex shrink-0 flex-wrap items-center gap-2">{control}</div>}
+        {control && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{control}</div>}
       </div>
       {children && <div className="mt-3 empty:hidden">{children}</div>}
     </div>
@@ -519,7 +517,36 @@ export function ListEmpty({ children, search = false, as: Tag = "p", className }
 
 const seenEmptyStates = new Set<string>();
 
-function LargeEmptyState({ icon: StateIcon, title, description, action, className }: { icon: Icon; title: string; description?: React.ReactNode; action?: React.ReactNode; className?: string }) {
+export type DocsRef = { slug: string; label?: string };
+
+function docsHref(slug: string): string {
+  return `/docs/${encodeURIComponent(slug)}`;
+}
+
+export function DocsButton({ docs }: { docs: DocsRef }) {
+  return (
+    <a href={docsHref(docs.slug)} target="_blank" rel="noopener noreferrer" className={BTN_SECONDARY_SM}>
+      <BookOpenText size={13} weight="bold" />
+      {docs.label ?? "Read the guide"}
+    </a>
+  );
+}
+
+function DocsLink({ docs }: { docs: DocsRef }) {
+  return (
+    <a
+      href={docsHref(docs.slug)}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={cn("mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded-sm text-w-xs font-semibold text-w-link underline decoration-w-link/30 underline-offset-3 transition-[text-decoration-color] duration-150 hover:decoration-w-link", FOCUS, "focus-visible:ring-offset-0")}
+    >
+      {docs.label ?? "Read the guide"}
+      <ArrowSquareOut size={11} weight="bold" />
+    </a>
+  );
+}
+
+function LargeEmptyState({ icon: StateIcon, title, description, action, docs, className }: { icon: Icon; title: string; description?: React.ReactNode; action?: React.ReactNode; docs?: DocsRef; className?: string }) {
   const [enter] = useState(() => !seenEmptyStates.has(title));
   useEffect(() => {
     seenEmptyStates.add(title);
@@ -536,7 +563,12 @@ function LargeEmptyState({ icon: StateIcon, title, description, action, classNam
       </span>
       <p className={cn("mt-5 text-balance text-w-base font-semibold text-w-strong", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_170ms_both]"))}>{title}</p>
       {description && <p className={cn("mt-1.5 max-w-sm text-pretty text-w-sm leading-relaxed text-w-muted", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_220ms_both]"))}>{description}</p>}
-      {action && <div className={cn("mt-5", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_270ms_both]"))}>{action}</div>}
+      {(action || (docs && !SOLO)) && (
+        <div className={cn("mt-5 flex flex-wrap items-center justify-center gap-2", play("motion-safe:animate-[w-rise_360ms_cubic-bezier(0.2,0.8,0.2,1)_270ms_both]"))}>
+          {action}
+          {docs && !SOLO && <DocsButton docs={docs} />}
+        </div>
+      )}
     </div>
   );
 }
@@ -546,6 +578,7 @@ export function EmptyState({
   title,
   description,
   action,
+  docs,
   className,
   size = "md",
 }: {
@@ -553,10 +586,11 @@ export function EmptyState({
   title: string;
   description?: React.ReactNode;
   action?: React.ReactNode;
+  docs?: DocsRef;
   className?: string;
   size?: "md" | "lg";
 }) {
-  if (size === "lg") return <LargeEmptyState icon={StateIcon} title={title} description={description} action={action} className={className} />;
+  if (size === "lg") return <LargeEmptyState icon={StateIcon} title={title} description={description} action={action} docs={docs} className={className} />;
   return (
     <div className={cn("flex flex-wrap items-center gap-3.5 rounded-xl border-2 border-dashed border-w-line2 bg-w-card/55 px-4 py-4", className)}>
       <span className="grid h-10 w-10 shrink-0 -rotate-2 place-items-center rounded-xl border-2 border-w-ink bg-w-paper text-w-link shadow-[0_2px_0_rgb(var(--w-ink))]">
@@ -565,6 +599,7 @@ export function EmptyState({
       <div className="min-w-0 flex-1">
         <p className="text-pretty text-w-sm font-semibold text-w-strong">{title}</p>
         {description && <p className="mt-0.5 text-pretty text-w-xs leading-relaxed text-w-muted">{description}</p>}
+        {docs && !SOLO && <DocsLink docs={docs} />}
       </div>
       {action && <div className="shrink-0 max-sm:basis-full max-sm:pl-13">{action}</div>}
     </div>

@@ -36,7 +36,7 @@ function chord(rest: string): string {
   return isMac() ? `⌘⌥${rest}` : `Ctrl Alt ${rest}`;
 }
 
-const ITEM = "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong disabled:pointer-events-none disabled:opacity-50";
+const ITEM = "relative z-1 flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 hover:text-w-strong focus-visible:bg-w-sand focus-visible:text-w-strong disabled:pointer-events-none disabled:opacity-50";
 const GROUP = "relative z-1 px-2.5 pb-1 pt-1.5 text-w-2xs font-semibold tracking-[0.02em] text-w-text2";
 
 export function DockMenu({ at, onClose, onSplit, onCloseTab, onMain, onGroup, onUngroup }: { at: DockMenuAt | null; onClose: () => void; onSplit: (key: string, side: Beside) => void; onCloseTab: (key: string) => void; onMain?: (key: string, agentId: string) => void; onGroup?: (key: string) => void; onUngroup?: (key: string) => void }) {
@@ -379,7 +379,7 @@ export function NewTabMenu({ at, onClose, choices }: { at: NewTabAt | null; onCl
           }}
           className={cn(MENU, "relative z-90 w-[min(18.5rem,calc(100vw-1rem))] p-0")}
         >
-          <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">
+          <div className="flex items-center gap-2 border-b border-w-line px-3">
             <MagnifyingGlass size={14} weight="bold" className="shrink-0 text-w-muted" />
             <input
               value={query}
@@ -437,7 +437,7 @@ export function GroupMenu({ named, canClose, canSplit, splitDirs, onSplit, onCom
   return (
     <PopoverPrimitive.Root>
       <PopoverPrimitive.Trigger asChild>
-        <button type="button" aria-label="Group options" title="Group options" className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-card data-[state=open]:bg-w-card">
+        <button type="button" aria-label="Group options" title="Group options" className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-card data-[state=open]:bg-w-card touch:h-9 touch:w-9">
           <DotsThree size={16} weight="bold" />
         </button>
       </PopoverPrimitive.Trigger>

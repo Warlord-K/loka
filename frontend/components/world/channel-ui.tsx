@@ -1,11 +1,11 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { useAvatar } from "@/lib/avatars";
 import { declaredAccessories, lookFor } from "@/lib/looks";
-import { ByteBudgetLru, dataUrlBytes } from "@/lib/portrait-cache";
-import { residentFor, type WorldAgent } from "@/lib/world";
+import { ByteBudgetLru, dataUrlBytes, risographPortraitSnapshot, subscribeRisographPortrait, type RisographPortraitKind } from "@/lib/portrait-cache";
+import type { WorldAgent } from "@/lib/world";
 import { portraitUrl } from "./characters";
 import { context, makeCanvas } from "./pixels";
 import { artVersion, figurePortrait, newArtOn, onNewArtStatus } from "./sprites";
@@ -58,6 +58,7 @@ export function PersonAvatar({
   const known = useAvatar(id);
   const [picture, broke] = useLoadablePicture(image ?? known);
   const side = length(size);
+  const risograph = useRisographPortrait(picture ? null : `person:${id}`, portraitCacheSize(size), "person");
   if (picture)
     return (
       <img
@@ -66,6 +67,17 @@ export function PersonAvatar({
         aria-hidden
         draggable={false}
         onError={broke}
+        style={{ width: side, height: side }}
+        className={cn("shrink-0 select-none object-cover", rounded ?? (soft ? "rounded-md" : "rounded-lg border-2 border-w-ink"), className)}
+      />
+    );
+  if (risograph)
+    return (
+      <img
+        src={risograph}
+        alt=""
+        aria-hidden
+        draggable={false}
         style={{ width: side, height: side }}
         className={cn("shrink-0 select-none object-cover", rounded ?? (soft ? "rounded-md" : "rounded-lg border-2 border-w-ink"), className)}
       />
@@ -84,6 +96,7 @@ export function PersonAvatar({
 export interface Portrait {
   url: string | null;
   smooth: boolean;
+  risoSeed?: string;
 }
 
 const CLASSIC_ROWS = 17;
@@ -144,10 +157,10 @@ export function lookPortrait(look: LokaLook, scale = 3): Portrait | null {
     const cached = newArtPortraits.get(key);
     if (cached) return cached;
     const figure = figurePortrait(resolved);
-    if (figure === undefined) return LOADING;
+    if (figure === undefined) return { ...LOADING, risoSeed: key };
     if (figure) {
       const url = scaledUrl(figure, scale);
-      const made: Portrait = { url, smooth: true };
+      const made: Portrait = { url, smooth: true, risoSeed: key };
       newArtPortraits.set(key, made, dataUrlBytes(url));
       return made;
     }
@@ -155,14 +168,18 @@ export function lookPortrait(look: LokaLook, scale = 3): Portrait | null {
   let classic = classicPortraits.get(key);
   if (!classic) {
     const url = portraitUrl(resolved, scale);
-    classic = { url, smooth: false };
+    classic = { url, smooth: false, risoSeed: key };
     classicPortraits.set(key, classic, dataUrlBytes(url));
   }
   return classic;
 }
 
-export function portraitOf(agent: WorldAgent, scale = 3): Portrait | null {
-  return lookPortrait(residentFor(agent).look, scale);
+export function portraitOf(agent: WorldAgent): Portrait {
+  return risographPortrait(`agent:${agent.id}`);
+}
+
+export function risographPortrait(seed: string): Portrait {
+  return { url: null, smooth: true, risoSeed: seed };
 }
 
 export function useArtVersion(): number {
@@ -186,13 +203,18 @@ function length(size: Size): string {
   return typeof size === "number" ? `${size}px` : size;
 }
 
-function sharpScale(size: Size): number {
-  return typeof size === "number" && size <= 40 ? 3 : 6;
+function portraitCacheSize(size: Size): number {
+  return typeof size === "number" ? size * 2 : 96;
+}
+
+function useRisographPortrait(seed: string | null, size: number, kind: RisographPortraitKind): string | null {
+  const subscribe = useCallback((listener: () => void) => subscribeRisographPortrait(seed, size, kind, listener), [kind, seed, size]);
+  const snapshot = useCallback(() => risographPortraitSnapshot(seed, size, kind), [kind, seed, size]);
+  return useSyncExternalStore(subscribe, snapshot, () => null);
 }
 
 export function AgentFace({ agent, size = 22, soft = true, tall, rounded, className }: { agent: WorldAgent; size?: Size; soft?: boolean; tall?: boolean; rounded?: string; className?: string }) {
-  useArtVersion();
-  return <AgentAvatar portrait={portraitOf(agent, sharpScale(size))} emoji={agent.avatar_emoji} size={size} soft={soft} tall={tall} rounded={rounded} className={className} />;
+  return <AgentAvatar portrait={portraitOf(agent)} emoji={agent.avatar_emoji} size={size} soft={soft} tall={tall} rounded={rounded} className={className} />;
 }
 
 export function AgentAvatar({
@@ -214,6 +236,7 @@ export function AgentAvatar({
 }) {
   const height = length(size);
   const width = tall ? `calc(${height} * ${SPRITE_RATIO.toFixed(4)})` : height;
+  const risograph = useRisographPortrait(portrait?.risoSeed ?? null, portraitCacheSize(size), "agent");
   return (
     <span
       aria-hidden
@@ -226,7 +249,7 @@ export function AgentAvatar({
       )}
     >
       {portrait ? (
-        portrait.url && <img src={portrait.url} alt="" className={cn("block h-full w-auto max-w-none", portraitRendering(portrait))} />
+        (risograph || portrait.url) && <img src={risograph ?? portrait.url ?? ""} alt="" className={cn("block h-full w-auto max-w-none", risograph ? "[image-rendering:auto]" : portraitRendering(portrait))} />
       ) : (
         <span className="self-center" style={{ fontSize: `calc(${height} * 0.5)` }}>
           {emoji ?? "🤖"}

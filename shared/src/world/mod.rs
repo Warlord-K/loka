@@ -14,6 +14,7 @@ use crate::{
 };
 
 mod types;
+pub(crate) use types::explicit_null;
 mod agents;
 mod schedules;
 mod rules;
@@ -40,6 +41,7 @@ mod bell_tests;
 
 pub use types::*;
 pub use agents::*;
+pub(crate) use agents::clamp_agent_efforts_in;
 pub use schedules::*;
 pub use rules::*;
 pub use kit::*;
@@ -79,7 +81,7 @@ pub(crate) async fn notify_run_channels(
     Ok(())
 }
 
-const AGENT_COLUMNS: &str = "id, slug, name, avatar_emoji, cli, model, system_prompt_addendum, persona, role, look, gear, status, status_detail, owner_user_id, visibility, paused_reason, archived_at, archive_delete_at, tags, expertise, created_at, revoked_powers, approval_mode, reviewer, daily_budget_usd, daily_token_budget, agent_profiles.org_id, agent_profiles.quest_context, agent_profiles.asking, agent_profiles.crew_variants,
+const AGENT_COLUMNS: &str = "id, slug, name, avatar_emoji, cli, model, system_prompt_addendum, persona, role, look, gear, status, status_detail, owner_user_id, visibility, paused_reason, archived_at, archive_delete_at, tags, expertise, created_at, revoked_powers, approval_mode, reviewer, daily_budget_usd, daily_token_budget, agent_profiles.org_id, agent_profiles.quest_context, agent_profiles.asking, agent_profiles.crew_variants, agent_profiles.reasoning_effort,
     (EXISTS (SELECT 1 FROM users u WHERE u.main_agent_id = agent_profiles.id) OR EXISTS (SELECT 1 FROM org_members om WHERE om.main_agent_id = agent_profiles.id)) AS is_main,
     agent_profiles.runner_id,
     (SELECT r.name FROM world_runners r WHERE r.id = agent_profiles.runner_id) AS runner_name,

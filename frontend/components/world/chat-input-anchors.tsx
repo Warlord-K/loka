@@ -831,12 +831,12 @@ export function InputTagsSettingsSection({ canWrite }: { canWrite: boolean }) {
     <div id="world-input-tags">
       <SettingsGroup
         title="Needs-you tags"
-        description="Categories your agents use when flagging messages that need your answer, review, or action. Agents only pick from this list."
+        description="What agents can flag as needing you."
       >
         <SettingsCard rows>
           {loaded && tags.length === 0 && (
             <div className="px-4 py-3 text-w-sm text-w-muted">
-              No tags configured yet. Add one below so agents can categorize Needs-you anchors.
+              No tags yet.
             </div>
           )}
           {tags.map((tag, index) => {

@@ -1473,7 +1473,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
             <motion.aside {...POPOVER_MOTION} className="absolute right-3 top-16 z-20 flex max-h-[60%] w-80 flex-col rounded-lg border border-w-line2 bg-w-paper shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]">
               <div className="flex items-center justify-between border-b border-w-line px-3 py-2">
                 <h3 className="text-w-sm font-semibold text-w-strong">Marks</h3>
-                <button type="button" onClick={() => setMarksOpen(false)} aria-label="Close marks" className="grid h-7 w-7 place-items-center rounded-md text-w-muted hover:bg-w-sand">
+                <button type="button" onClick={() => setMarksOpen(false)} aria-label="Close marks" className="grid h-7 w-7 place-items-center rounded-md text-w-muted hover:bg-w-sand touch:h-9 touch:w-9">
                   <X size={14} weight="bold" />
                 </button>
               </div>
@@ -1504,7 +1504,7 @@ function Board({ detail, agents, meId, handles, focus, known, onWiki, onOpenAgen
             <motion.aside {...POPOVER_MOTION} className="absolute right-3 top-16 z-20 flex max-h-[60%] w-80 max-w-[calc(100%-1.5rem)] flex-col rounded-lg border border-w-line2 bg-w-paper shadow-[0_16px_32px_-22px_rgb(var(--w-ink)/0.5)]">
               <div className="flex items-center justify-between border-b border-w-line px-3 py-2">
                 <h3 className="text-w-sm font-semibold text-w-strong">Links</h3>
-                <button type="button" onClick={() => setLinksOpen(false)} aria-label="Close links" className="grid h-7 w-7 place-items-center rounded-md text-w-muted hover:bg-w-sand">
+                <button type="button" onClick={() => setLinksOpen(false)} aria-label="Close links" className="grid h-7 w-7 place-items-center rounded-md text-w-muted hover:bg-w-sand touch:h-9 touch:w-9">
                   <X size={14} weight="bold" />
                 </button>
               </div>
@@ -1910,7 +1910,7 @@ function ClusterButton({ icon: Icon, label, hint, active, disabled, expanded, sh
       aria-pressed={active}
       aria-expanded={expanded}
       title={hint ? `${label} (${hint})` : label}
-      className={cn("flex h-8 items-center justify-center gap-1.5 rounded-md px-2 transition-opacity duration-150 disabled:pointer-events-none disabled:opacity-35", !showLabel && "w-8 px-0", FOCUS, active ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
+      className={cn("flex h-8 items-center justify-center gap-1.5 rounded-md px-2 transition-opacity duration-150 disabled:pointer-events-none disabled:opacity-35", !showLabel && "w-8 px-0!", FOCUS, active ? "bg-w-invert text-w-oninvert" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
     >
       <Icon size={16} weight={active ? "fill" : "bold"} />
       {showLabel && <span className="hidden text-w-xs font-semibold @xl/board:inline">{label}</span>}

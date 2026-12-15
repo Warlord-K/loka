@@ -83,6 +83,12 @@ export function openWorldLink(kind: Extract<WorldLinkKind, "team" | "list" | "pl
   window.dispatchEvent(new CustomEvent("world:open-link", { detail: { kind, id } }));
 }
 
+export const LIST_PEEK = "world:list-peek";
+
+export function peekList(id: string): void {
+  window.dispatchEvent(new CustomEvent(LIST_PEEK, { detail: { id } }));
+}
+
 export function channelRef(id: number): string {
   return `ch${id}`;
 }

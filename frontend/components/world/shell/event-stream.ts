@@ -26,6 +26,7 @@ import { playSound } from "../sounds";
 import { speech, takeSpokenReply, voiceFor } from "../speech";
 import { focusTodo } from "../todos-ui";
 import { TYPING_EVENT } from "../typing";
+import { WELCOME_TITLE } from "@/lib/welcome";
 import { HEARTH } from "../world";
 import { bellWorthy, describe } from "./helpers";
 import type { NavigationTarget, WorldAgentRead, WorldLoadEntry } from "./types";
@@ -247,7 +248,7 @@ export function useWorldEvents(deps: WorldEventsDeps) {
           onClick: () => void navigateRef.current(canvas ? { kind: "report", id, workspace: true } : { kind: "report", id }),
         });
       }
-      if (ev.type === "report.created" && ev.agent_id && !ev.payload.quiet && ev.payload.owner_user_id === meRef.current?.id) {
+      if (ev.type === "report.created" && ev.agent_id && !ev.payload.quiet && ev.payload.owner_user_id === meRef.current?.id && ev.payload.title !== WELCOME_TITLE) {
         const id = String(ev.payload.report_id ?? "");
         const noun = ev.payload.report_kind === "canvas" ? "workspace" : "page";
         actionsRef.current.pushToast({ id: ev.seq, kind: "report.created", target: "reports", bell: true, text: `New ${noun}: ${String(ev.payload.title ?? "")}`, onClick: () => void navigateRef.current({ kind: "report", id }) });

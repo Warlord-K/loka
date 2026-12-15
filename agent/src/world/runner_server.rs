@@ -651,12 +651,20 @@ impl RunnerCoordinator {
             },
             self.store.key_version(claimed.agent_id),
         )?;
-        if claimed.kind == "quick" {
-            options.effort = loka_shared::quick::session_effort(&session.backend, session.asked_by.as_ref());
-        } else if claimed.kind == "aside" {
-            options.effort = loka_shared::quick::asked_effort(session.asked_by.as_ref())
-                .or_else(|| loka_shared::backends::default_chat_effort(&claimed.backend));
-        }
+        options.effort = match claimed.kind.as_str() {
+            "turn" => options
+                .effort
+                .or_else(|| agent.reasoning_effort.clone())
+                .or_else(|| loka_shared::backends::default_chat_effort(&claimed.backend)),
+            "task" | "followup" => options.effort.or_else(|| agent.reasoning_effort.clone()),
+            "quick" => loka_shared::quick::asked_effort(session.asked_by.as_ref())
+                .or_else(|| agent.reasoning_effort.clone())
+                .or_else(|| loka_shared::quick::effort_for(&session.backend)),
+            "aside" => loka_shared::quick::asked_effort(session.asked_by.as_ref())
+                .or_else(|| agent.reasoning_effort.clone())
+                .or_else(|| loka_shared::backends::default_chat_effort(&claimed.backend)),
+            _ => options.effort,
+        };
         let room_answer = loka_shared::world::room_answer_aside(session.asked_by.as_ref());
         if agent.owner_user_id != claimed.owner_user_id {
             bail!("runner owner no longer owns this agent");
@@ -715,13 +723,30 @@ impl RunnerCoordinator {
         } else {
             None
         };
+        let mut script_target_workspace: Option<(String, Option<String>)> = None;
         let script_schedule = if claimed.kind == loka_shared::script_schedules::KIND {
             let schedule = self
                 .store
                 .script_schedule_of_run(claimed.run_id)
                 .await?
                 .ok_or_else(|| anyhow!("the script schedule was deleted before it ran"))?;
-            Some(loka_shared::script_schedules::script_job(&schedule)?)
+            let mut job = loka_shared::script_schedules::script_job(&schedule)?;
+            if let Some(target_sid) = schedule.target_session_id {
+                if let Some(target_session) = self.store.get_session(target_sid).await? {
+                    let target_dir = target_session.working_dir.filter(|d| !d.trim().is_empty());
+                    if job.spec.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none() {
+                        job.spec.cwd = target_dir.clone();
+                    }
+                    if let Some(dir) = target_dir.filter(|d| !d.starts_with('/') && !d.split('/').any(|p| p == ".." || p.is_empty())) {
+                        let target_repo = match target_session.task_id {
+                            Some(tid) => self.db.get_task(tid).await?.and_then(|t| t.repo),
+                            None => None,
+                        };
+                        script_target_workspace = Some((dir, target_repo));
+                    }
+                }
+            }
+            Some(job)
         } else {
             None
         };
@@ -745,12 +770,16 @@ impl RunnerCoordinator {
                 session.working_dir = Some(normalized);
             }
         }
-        let workspace = workspace_for(
+        let mut workspace = workspace_for(
             &session,
             task.as_ref(),
             &claimed.kind,
             claimed.fork_from.is_some(),
         )?;
+        if let Some((key, repo)) = script_target_workspace {
+            workspace.key = key;
+            workspace.repo = repo;
+        }
         let rewind = if claimed.kind == "turn" {
             loka_shared::world::Rewind::from(session.rewind.as_ref())
         } else {
@@ -1223,6 +1252,7 @@ impl RunnerCoordinator {
                 tracing::warn!(run = %claimed.run_id, error = %error, "Could not record runner job wake ledger");
             }
         }
+        let effort = loka_shared::backends::clamp_effort(&claimed.backend, &model, options.effort.as_deref());
         Ok(RunnerJob {
             lease_id: claimed.lease_id,
             run_id: claimed.run_id,
@@ -1241,7 +1271,7 @@ impl RunnerCoordinator {
             lean,
             max_turns,
             timeout_secs: claimed.timeout_secs.max(1) as u64,
-            effort: options.effort,
+            effort,
             fast: options.fast,
             mcp_token,
             previous_run_id,
@@ -4262,9 +4292,6 @@ impl RunnerCoordinator {
             .find_map(|payload| payload.get("options").filter(|value| value.is_object()))
             .map(TurnOptions::from_value)
             .unwrap_or_default();
-        if options.effort.is_none() {
-            options.effort = loka_shared::backends::default_chat_effort(backend);
-        }
         if loka_shared::backends::supports_urgent_fast_mode(backend) && !options.fast {
             let items = self.run_inbox_items(run_id).await?;
             options.fast = self.store.any_urgent(&loka_shared::quests::inbox_task_ids(&items)).await?;

@@ -34,8 +34,8 @@ const SKILL_BYTES: usize = 8 * 1024;
 const LABEL_CHARS: usize = 400;
 const SECRET_WORDS: &[&str] = &["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL", "PAT", "COOKIE", "SESSION", "PRIVATE"];
 const SECRET_PREFIXES: &[&str] = &[
-    "sk-", "sk_live", "sk_test", "rk_live", "pk_live", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xapp-", "glpat-",
-    "AKIA", "ASIA", "AIza", "ya29.", "eyJ", "-----BEGIN", "npm_", "pypi-", "hf_", "fal_", "wld_", "mv_", "shpat_", "sq0",
+    "sk-", "sk_live", "sk_test", "rk_live", "pk_live", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxe-", "xapp-",
+    "glpat-", "AKIA", "ASIA", "AIza", "ya29.", "eyJ", "-----BEGIN", "npm_", "pypi-", "hf_", "fal_", "wld_", "mv_", "shpat_", "sq0", "lin_api_", "ntn_",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,24 +196,99 @@ fn one_line(text: &str, max_chars: usize) -> String {
     plain(&text.split_whitespace().collect::<Vec<_>>().join(" "), max_chars)
 }
 
-pub fn looks_secret(word: &str) -> bool {
-    let w = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '`'));
-    if w.len() < 8 {
+pub(crate) fn is_rfc4122_uuid(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes.iter().enumerate().all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+}
+
+pub(crate) fn has_secret_prefix(text: &str) -> bool {
+    SECRET_PREFIXES.iter().any(|p| text.starts_with(p) && text.len() >= p.len() + 8)
+}
+
+pub(crate) fn is_opaque_secret_token(body: &str) -> bool {
+    if body.len() < 32 || body.contains('/') || is_rfc4122_uuid(body) {
         return false;
     }
-    if SECRET_PREFIXES.iter().any(|p| w.starts_with(p) && w.len() >= p.len() + 8) {
+    if body.len() > 37 && body.as_bytes()[body.len() - 37] == b'-' && is_rfc4122_uuid(&body[body.len() - 36..]) {
+        return false;
+    }
+    if let Some((_, tail)) = body.rsplit_once('-') {
+        if matches!(tail.len(), 32 | 40) && tail.chars().all(|c| c.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    if !body.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '=')) {
+        return false;
+    }
+    let has_digit = body.chars().any(|c| c.is_ascii_digit());
+    let has_lower = body.chars().any(|c| c.is_ascii_lowercase());
+    let has_upper = body.chars().any(|c| c.is_ascii_uppercase());
+    if !has_digit || !(has_lower || has_upper) {
+        return false;
+    }
+    if body.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    if has_lower && has_upper {
+        let hyphen_count = body.bytes().filter(|&b| b == b'-').count();
+        return hyphen_count <= 2;
+    }
+    if body.contains('-') {
+        return false;
+    }
+    body.split('_')
+        .any(|part| part.len() >= 24 && part.bytes().filter(|b| b.is_ascii_digit()).count() >= 4 && !part.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+pub(crate) fn extract_url_token(word: &str) -> Option<&str> {
+    let scheme_sep = word.find("://")?;
+    let prefix = &word[..scheme_sep];
+    let start = prefix
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+        .map_or(0, |i| i + 1);
+    let candidate = &word[start..];
+    let trimmed = candidate.trim_end_matches(['"', '\'', ',', ';', '.', ')', ']', '}', '>', '`']);
+    (!trimmed[..scheme_sep - start].is_empty()).then_some(trimmed)
+}
+
+pub fn looks_secret(word: &str) -> bool {
+    let w = word
+        .trim_matches(['"', '\'', ',', ';', '(', ')', '[', ']', '{', '}', '<', '>', '`'])
+        .trim_end_matches('.');
+    if w.len() < 8 || is_ref(w) {
+        return false;
+    }
+    if has_secret_prefix(w) {
         return true;
     }
-    if w.contains("://") && w.split("://").nth(1).is_some_and(|rest| rest.split('/').next().is_some_and(|host| host.contains('@') && host.contains(':'))) {
-        return true;
+    if let Some(url) = extract_url_token(w) {
+        if crate::world::url_has_secret(url) {
+            return true;
+        }
+        let no_frag = url.split('#').next().unwrap_or(url);
+        let base = no_frag.split('?').next().unwrap_or(no_frag);
+        let rest = base.split_once("://").map(|(_, r)| r).unwrap_or("");
+        if let Some((_, path)) = rest.split_once('/') {
+            if path.split('/').any(|seg| has_secret_prefix(seg) || is_opaque_secret_token(seg)) {
+                return true;
+            }
+        }
+        return false;
     }
-    let body = w.rsplit('=').next().unwrap_or(w);
-    let tokenish = body.len() >= 32
-        && body.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '/' | '='))
-        && body.chars().any(|c| c.is_ascii_digit())
-        && body.chars().any(|c| c.is_ascii_alphabetic())
-        && !body.contains('/');
-    tokenish
+    let body = w
+        .rsplit('=')
+        .next()
+        .unwrap_or(w)
+        .trim_matches(['"', '\'', '`']);
+    if body.len() < 8 || is_ref(body) {
+        return false;
+    }
+    has_secret_prefix(body) || is_opaque_secret_token(body)
 }
 
 pub fn scrub(text: &str) -> String {
@@ -1236,9 +1311,39 @@ mod tests {
     #[test]
     fn setup_scan_redacts_servers() {
         assert!(looks_secret("ghp_abcdefghijklmnopqrstu"));
+        assert!(looks_secret("github_pat_11ABCDEFG0123456789_xyz"));
+        assert!(looks_secret("sk-proj-1234567890abcdef"));
+        assert!(looks_secret("xoxb-123456789012-1234567890123-abcdef"));
+        assert!(looks_secret("AKIAIOSFODNN7EXAMPLE"));
+        assert!(looks_secret("AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGqeQe"));
+        assert!(looks_secret("ya29.a0AfH6SMB_example_token"));
+        assert!(looks_secret("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig"));
+        assert!(looks_secret("fal_1234567890abcdef"));
+        assert!(looks_secret("wld_1234567890abcdef"));
+        assert!(looks_secret("npm_1234567890abcdef"));
+        assert!(looks_secret("hf_1234567890abcdef"));
         assert!(looks_secret("AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"));
+        assert!(looks_secret("postgres://user:hunter2@db:5432/app"));
+        assert!(looks_secret("https://api.example.com/hook?access_token=abc123"));
+        assert!(looks_secret("https://api.example.com/hook?d=sk-1234567890abcdefghij"));
+
         assert!(!looks_secret("@modelcontextprotocol/server-github"));
         assert!(!looks_secret("/Users/me/vscode/project-with-a-long-name-2024"));
+        assert!(!looks_secret("8c8edd1a-384e-4f76-8fab-3de23506dd90"));
+        assert!(!looks_secret("(8c8edd1a-384e-4f76-8fab-3de23506dd90)."));
+        assert!(!looks_secret("3cd230f2245e8016a17c001c525c47c7"));
+        assert!(!looks_secret("4e465d30a07f8880ef2bebf6a46781d1214a06d3"));
+        assert!(!looks_secret("https://www.notion.so/My-Page-3cd230f2245e8016a17c001c525c47c7?d=3cd230f2245e8016a17c001c525c47c7"));
+        assert!(!looks_secret("[Notion](https://www.notion.so/My-Page?d=3cd230f2245e8016a17c001c525c47c7)"));
+        assert!(!looks_secret("https://app.slack.com/archives/C01234567/p1700000000000100?thread_ts=1700000000.000100"));
+        assert!(!looks_secret("${secret:GITHUB_PERSONAL_ACCESS_TOKEN}"));
+
+        let scrubbed = scrub("Task 8c8edd1a-384e-4f76-8fab-3de23506dd90 ref https://www.notion.so/p?d=3cd230f2245e8016a17c001c525c47c7 tok ghp_abcdefghijklmnopqrstu");
+        assert!(scrubbed.contains("8c8edd1a-384e-4f76-8fab-3de23506dd90"));
+        assert!(scrubbed.contains("?d=3cd230f2245e8016a17c001c525c47c7"));
+        assert!(!scrubbed.contains("ghp_"));
+        assert!(scrubbed.contains("[removed]"));
+
         let server = redact_server("pg", &json!({ "command": "psql-mcp", "args": ["postgres://user:hunter2@db:5432/app"] }));
         assert!(server.is_none());
         let remote = redact_server("x", &json!({ "url": "https://user:pw@mcp.example.com/mcp?key=1", "type": "http" })).unwrap();

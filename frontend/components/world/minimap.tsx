@@ -67,7 +67,7 @@ export function Minimap({
       if (!e || !canvas.current) return;
       const next = e.mapAspect();
       setAspect((a) => (Math.abs(a - next) > 0.01 ? next : a));
-      const key = `${e.minimapKey()}|${document.documentElement.dataset.theme ?? ""}|${canvas.current.width}`;
+      const key = `${e.minimapKey()}|${document.documentElement.dataset.theme ?? ""}|${document.documentElement.dataset.lokaPalette ?? ""}|${canvas.current.width}`;
       if (key === last) return;
       last = key;
       e.drawMinimap(canvas.current, readPalette());

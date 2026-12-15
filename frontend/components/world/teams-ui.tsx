@@ -11,7 +11,7 @@ import { teamsApi, type Team, type TeamDraft, type TeamQuest } from "@/lib/teams
 import { CollapsibleContent, CollapsibleSwap, WSelect } from "./controls";
 import { WorldLinkButton } from "./message-links";
 import { quoteProps } from "./quote";
-import { BTN_DANGER, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, INPUT, ITEM_CARD, PILL_NEUTRAL, SURFACE } from "./styles";
+import { BTN_DANGER, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, ITEM_CARD, PILL_NEUTRAL, SURFACE } from "./styles";
 import { Shimmer } from "./work-ui";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { EmptyStage, EmptyState, GHOST_ICON_BTN, InfoNote } from "./settings-shell";
@@ -222,7 +222,7 @@ function QuestForm({ team, onDone }: { team: Team; onDone: () => void }) {
     }
   };
   return (
-    <form onSubmit={submit} className="mt-3 animate-[fade-in_180ms_ease-out] space-y-2 border-t-2 border-w-line pt-3 motion-reduce:animate-none">
+    <form onSubmit={submit} className="mt-3 animate-[fade-in_180ms_ease-out] space-y-2 border-t border-w-line pt-3 motion-reduce:animate-none">
       <input className={cn(INPUT, "w-full")} placeholder="Task title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Task title" />
       <textarea className={cn(INPUT, "block min-h-14 w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Task description" />
       {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
@@ -269,7 +269,7 @@ function TeamCard({
           type="button"
           onClick={() => openQuest(q.id, q.assigned_agent_id)}
           className={cn(
-            "group/row flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-w-sand/70",
+            "group/row flex min-h-8 w-full items-center gap-2.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-w-sand/70",
             part && "pl-8",
           )}
         >
@@ -296,13 +296,13 @@ function TeamCard({
       {...quoteProps(`team:${team.id}`, team.name)}
       className={cn(
         ITEM_CARD,
-        "@container/team-card flex min-w-0 flex-col gap-4 overflow-hidden p-4 select-text @lg/team-card:p-5",
+        "@container/team-card flex min-w-0 flex-col gap-3 overflow-hidden p-4 select-text",
         featured && "@4xl/teams:col-span-2",
       )}
     >
       <div className="flex flex-wrap items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-w-teal/35 bg-w-aqua text-w-link">
-          <UsersFour size={20} weight="duotone" />
+        <span className="grid size-9 shrink-0 place-items-center rounded-md border border-w-teal/35 bg-w-aqua text-w-link">
+          <UsersFour size={18} weight="duotone" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -311,14 +311,14 @@ function TeamCard({
               <button
                 type="button"
                 onClick={() => openChannel(team.channel_id, canOpenChannel)}
-                className="inline-flex items-center gap-1 rounded-md border border-w-teal/30 bg-w-aqua/60 px-2 py-0.5 text-w-xs font-semibold text-w-link transition-colors hover:bg-w-aqua"
+                className={cn(FOCUS, "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-w-xs font-medium text-w-link transition-colors hover:bg-w-aqua/60")}
               >
                 <Hash size={11} weight="bold" />
                 {team.channel_name}
               </button>
             )}
           </div>
-          {team.purpose && <p className="mt-1 line-clamp-2 max-w-2xl text-w-sm leading-relaxed text-w-muted">{team.purpose}</p>}
+          {team.purpose && <p className="mt-0.5 line-clamp-2 max-w-2xl text-w-xs leading-relaxed text-w-muted">{team.purpose}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <WorldLinkButton kind="team" id={team.id} label={team.name} className={cn(GHOST_ICON_BTN, "h-8! w-8!")} />
@@ -349,34 +349,31 @@ function TeamCard({
         </div>
       </div>
 
-      <div className={cn("grid min-w-0 gap-4", featured && "@3xl/team-card:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] @3xl/team-card:items-start")}>
+      <div className={cn("grid min-w-0 gap-3", featured && "@3xl/team-card:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] @3xl/team-card:items-start")}>
         <div className="min-w-0 space-y-3">
-          <div className="grid grid-cols-3 gap-2">
-            <div className="min-w-0 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2">
-              <p className="flex items-center gap-1 truncate text-w-2xs font-medium text-w-muted">
-                <UsersThree size={12} weight="bold" className="shrink-0" /> Members
-              </p>
-              <p className="mt-1 text-w-sm font-semibold tabular-nums text-w-strong">{team.members.length}</p>
+          <dl className="flex flex-wrap items-center gap-x-4 gap-y-1 text-w-xs text-w-muted">
+            <div className="flex items-center gap-1.5">
+              <UsersThree size={13} weight="bold" className="shrink-0" />
+              <dt className="sr-only">Members</dt>
+              <dd><span className="font-semibold tabular-nums text-w-strong">{team.members.length}</span> members</dd>
             </div>
-            <div className="min-w-0 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2">
-              <p className="flex items-center gap-1 truncate text-w-2xs font-medium text-w-muted">
-                <Scroll size={12} weight="bold" className="shrink-0" /> Open
-              </p>
-              <p className="mt-1 truncate text-w-sm font-semibold tabular-nums text-w-strong">
-                {team.open_quests}
-                {busy > 0 && <span className="ml-1 text-w-2xs font-medium text-w-link">({busy} active)</span>}
-              </p>
+            <div className="flex items-center gap-1.5">
+              <Scroll size={13} weight="bold" className="shrink-0" />
+              <dt className="sr-only">Open tasks</dt>
+              <dd>
+                <span className="font-semibold tabular-nums text-w-strong">{team.open_quests}</span> open
+                {busy > 0 && <span className="ml-1 text-w-link">({busy} active)</span>}
+              </dd>
             </div>
-            <div className="min-w-0 rounded-lg border border-w-line bg-w-paper/65 px-2.5 py-2" title="Everything the team's agents spent, team tasks or not">
-              <p className="flex items-center gap-1 truncate text-w-2xs font-medium text-w-muted">
-                <Coins size={12} weight="bold" className="shrink-0" /> This week
-              </p>
-              <p className="mt-1 truncate font-mono text-w-sm font-semibold tabular-nums text-w-strong">{money(team.cost_week_usd)}</p>
+            <div className="flex items-center gap-1.5" title="Everything the team's agents spent, team tasks or not">
+              <Coins size={13} weight="bold" className="shrink-0" />
+              <dt className="sr-only">Spent this week</dt>
+              <dd><span className="font-mono font-semibold tabular-nums text-w-strong">{money(team.cost_week_usd)}</span> this week</dd>
             </div>
-          </div>
+          </dl>
 
           <div className="min-w-0">
-            <p className="mb-1.5 text-w-xs font-medium text-w-muted">Roster</p>
+            <p className="sr-only">Roster</p>
             <ul className="flex flex-wrap gap-1.5">
               {team.members.map((m) => {
                 const agent = m.member_kind === "agent" ? byId.get(m.member_id) : undefined;
@@ -387,7 +384,7 @@ function TeamCard({
                     key={`${m.member_kind}:${m.member_id}`}
                     className={cn(
                       PILL_NEUTRAL,
-                      "gap-1.5 py-1 pl-1 pr-2 text-w-xs font-medium",
+                      "gap-1.5 py-0.5 pl-0.5 pr-2 text-w-xs font-medium",
                       lead && "border-w-gold/55 bg-w-lemon text-w-strong",
                     )}
                   >
@@ -414,10 +411,10 @@ function TeamCard({
           </div>
         </div>
 
-        <div className="flex min-w-0 flex-col rounded-xl border border-w-line bg-w-paper/65 p-3">
-          <div className="mb-2 flex items-center justify-between gap-2">
+        <div className={cn("flex min-w-0 flex-col border-t border-w-line pt-3", featured && "@3xl/team-card:border-t-0 @3xl/team-card:border-l @3xl/team-card:pt-0 @3xl/team-card:pl-4")}>
+          <div className="mb-1.5 flex h-7 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <p className="truncate text-w-xs font-semibold text-w-strong">Team tasks</p>
+              <p className="truncate text-w-xs font-semibold text-w-muted">Tasks</p>
               <span className="rounded-[0.25rem] bg-w-sand px-1.5 py-px text-w-3xs font-semibold tabular-nums text-w-text2">
                 {team.open_quests}
               </span>
@@ -431,13 +428,13 @@ function TeamCard({
           </div>
           {questing && <QuestForm team={team} onDone={() => setQuesting(false)} />}
           {visibleQuests.length > 0 ? (
-            <ul className="space-y-0.5">
+            <ul className="-mx-1.5 space-y-px">
               {visibleQuests.flatMap((q) => [questRow(q, false), ...(OPEN.has(q.status) ? partsOf(q.id).map((p) => questRow(p, true)) : [])])}
             </ul>
           ) : (
             !questing && (
-              <p className="rounded-lg border border-dashed border-w-line2 px-3 py-4 text-center text-w-xs text-w-muted">
-                No active tasks yet. Give the team a task and its lead will break down the work.
+              <p className="py-2 text-w-xs text-w-muted">
+                No tasks yet. The lead splits any task you give.
               </p>
             )
           )}
@@ -519,7 +516,7 @@ export function TeamsView({
             />
           </EmptyStage>
         ) : (
-          <ul className="grid items-stretch gap-4 @4xl/teams:grid-cols-2">
+          <ul className="grid items-stretch gap-3 @4xl/teams:grid-cols-2">
             {shownTeams.map((t) => {
               const isEditingTeam = editing !== null && editing !== "new" && editing.id === t.id;
               return isEditingTeam ? (

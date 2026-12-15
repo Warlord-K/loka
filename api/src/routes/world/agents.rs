@@ -63,6 +63,7 @@ pub struct CreateAgent {
     visibility: Option<String>,
     tags: Option<Vec<String>>,
     expertise: Option<String>,
+    reasoning_effort: Option<Value>,
 }
 
 pub async fn create_agent(
@@ -121,6 +122,14 @@ pub(super) async fn insert_agent(state: AppState, user: UserId, body: CreateAgen
             "omp" => "fal/kimi-k3",
             _ => "sonnet",
         });
+    let reasoning_effort = match loka_shared::backends::parse_agent_reasoning_effort(
+        body.reasoning_effort.as_ref(),
+        cli,
+        model,
+    ) {
+        Ok(parsed) => parsed,
+        Err(_) => return Err(StatusCode::BAD_REQUEST),
+    };
     let agent = state
         .world
         .create_agent(NewAgent {
@@ -139,6 +148,16 @@ pub(super) async fn insert_agent(state: AppState, user: UserId, body: CreateAgen
         })
         .await
         .map_err(internal)?;
+    if let Some(Some(level)) = reasoning_effort {
+        state
+            .world
+            .update_agent(
+                agent.id,
+                &AgentUpdate { reasoning_effort: Some(Value::String(level)), ..Default::default() },
+            )
+            .await
+            .map_err(internal)?;
+    }
     let tags = loka_shared::expertise::merge_tags(&[], &body.tags.unwrap_or_default());
     if !tags.is_empty() || body.expertise.as_deref().is_some_and(|e| !e.trim().is_empty()) {
         state
@@ -281,6 +300,17 @@ pub(crate) async fn apply_agent_update(
         return Err(reject(StatusCode::BAD_REQUEST, "invalid_handle", Some("Handles use lowercase letters, digits and dashes")));
     }
     let before = load(&state, id).await.map_err(|status| reject(status, "internal", None))?;
+    let target_cli = body.cli.as_deref().unwrap_or(&before.cli);
+    let target_model = body.model.as_deref().unwrap_or(&before.model);
+    if let Some(parsed) = loka_shared::backends::parse_agent_reasoning_effort(
+        body.reasoning_effort.as_ref(),
+        target_cli,
+        target_model,
+    )
+    .map_err(|error| reject(StatusCode::BAD_REQUEST, "invalid_reasoning_effort", Some(&error)))?
+    {
+        body.reasoning_effort = Some(parsed.map(Value::String).unwrap_or(Value::Null));
+    }
     let mut switch = None;
     if let Some(cli) = body.cli.clone() {
         if state
@@ -294,6 +324,7 @@ pub(crate) async fn apply_agent_update(
             switch = Some((cli, model));
         }
     }
+    let pending_effort = if switch.is_some() { body.reasoning_effort.take() } else { None };
     if switch.is_none() && (body.cli.is_some() || body.model.is_some()) {
         state.runners.drop_in_place_move(id).await.map_err(|e| reject(internal(e), "internal", None))?;
     }
@@ -314,7 +345,7 @@ pub(crate) async fn apply_agent_update(
         let by = state.world.user_display_name(user.0).await.map_err(|e| reject(internal(e), "internal", None))?;
         let intro = format!("{} switched you to {cli} {model}.", by.as_deref().unwrap_or("Your owner"));
         let summary = state.world.handoff_memory(id, &intro).await.map_err(|e| reject(internal(e), "internal", None))?;
-        let target = AgentMove { runner_id: Some(runner.id), cli, model, summary, by };
+        let target = AgentMove { runner_id: Some(runner.id), cli, model, summary, by, reasoning_effort: pending_effort };
         match state.runners.move_agent(owner, id, &target, false).await {
             Ok(_) => {}
             Err(HandoffRunnerError::Busy) => state.runners.queue_move(id, &target).await.map_err(|e| reject(internal(e), "internal", None))?,

@@ -1,23 +1,24 @@
 "use client";
 
 import { memo } from "react";
-import { ArrowsIn, ArrowsOut, GearSix, House, MapPin, Scroll, SidebarSimple, X } from "@phosphor-icons/react";
+import { ArrowsIn, ArrowsOut, Bell, GearSix, House, MagnifyingGlass, MapPin, Scroll, SidebarSimple, X } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { cn } from "@/lib/utils";
-import { AppHeader, AppRail, PHONE_HIDE, SHELL_LEFT, SHELL_TOP, TalkButton } from "../app-rail";
+import { AppHeader, AppRail, PHONE_HIDE, SHELL_LEFT, STAGE_TOP, TalkButton } from "../app-rail";
 import { DesktopStatusButton } from "../desktop-devices";
 import { areaName, districtOf } from "../districts";
-import { BellButton, ProfileMenu } from "../hud";
+import { BellButton, ProfileMenu, ProfileMenuBody } from "../hud";
 import { Keycap } from "../keycap";
 import { openWorldLink, WorldLinkButton } from "../message-links";
 import { Minimap } from "../minimap";
-import { AppTabBar } from "../mobile-shell";
+import { AppTabBar, useMediaQuery } from "../mobile-shell";
 import { BOTTOM_TOAST_MOTION, POPOVER_MOTION } from "../motion";
 import { MusicDock } from "../music-ui";
 import { LokaMark } from "../loka-mark";
 import { BAR_CHIP, BAR_ICON, BTN_SECONDARY, HUD_GROUP, PIXEL } from "../styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "../toast-kit";
 import { TopSearch } from "../top-search";
+import { HelpMenu } from "../help-menu";
 import { HEARTH } from "../world";
 import { HUD_FADE } from "./types";
 import { useWorldChromeSlice, useWorldDataSlice, useWorldEngineSlice, useWorldNavSlice } from "./world-shell-provider";
@@ -27,7 +28,18 @@ export const ShellChrome = memo(function ShellChrome() {
   const nav = useWorldNavSlice();
   const engine = useWorldEngineSlice();
   const { talkSlot, railSlots, railActive, homeFront, bare, chromeHidden } = useWorldChromeSlice();
-  const { me, canRead, canWrite, notes, controlPlane, record } = data;
+  const { me, agents, canRead, canWrite, notes, controlPlane, record } = data;
+  const mainAgent = me?.main_agent_id ? agents.find((a) => a.id === me.main_agent_id) ?? null : null;
+  const helpMenu = (
+    <HelpMenu
+      agentName={canWrite ? mainAgent?.name ?? null : null}
+      onAsk={canWrite && mainAgent ? () => nav.openAgent(mainAgent.id) : null}
+      onShortcuts={() => nav.profileAction("shortcuts")}
+    />
+  );
+  const wide = useMediaQuery("(min-width: 1024px)", true);
+  const phone = useMediaQuery("(max-width: 767px)", false);
+  const compact = canRead && !wide;
   const stopExploring = () => {
     engine.setImmersive(false);
     engine.engineRef.current?.rest();
@@ -47,15 +59,38 @@ export const ShellChrome = memo(function ShellChrome() {
     </button>
   );
 
-  const orgPill = (
+  const orgPill = (where: "header" | "rail" | "sheet") => (
     <span className="flex h-9 items-center gap-2 px-1 text-w-strong">
       <LokaMark className="h-6 w-6 shrink-0" />
-      <span className={cn(PIXEL, "text-w-lg leading-none")}>Loka</span>
+      {where !== "rail" && <span className={cn(PIXEL, "text-w-lg leading-none")}>Loka</span>}
     </span>
   );
 
   const bellButton = <BellButton unread={notes.unread} open={nav.notesOpen} onClick={nav.openNotes} />;
   const profileMenu = <ProfileMenu me={me} progress={record} onAction={nav.profileAction} popAvatar={engine.onboardingRevealing} />;
+  const settingsButton = (className?: string) => (
+    <button type="button" onClick={() => nav.profileAction("settings")} aria-label="Settings" title="Settings (Y)" className={cn(BAR_ICON, className)}>
+      <GearSix size={17} weight="bold" className="text-w-violet" />
+    </button>
+  );
+  const railTop =
+    compact && !phone ? (
+      <>
+        {orgPill("rail")}
+        <button type="button" onClick={nav.openPalette} aria-label="Search everything" title="Search everything" className={BAR_ICON}>
+          <MagnifyingGlass size={17} weight="bold" className="text-w-link" />
+        </button>
+      </>
+    ) : null;
+  const railBottom =
+    compact && !phone ? (
+      <>
+        {talkSlot && <TalkButton slot={talkSlot} />}
+        {bellButton}
+        {settingsButton()}
+        <ProfileMenu me={me} progress={record} onAction={nav.profileAction} popAvatar={engine.onboardingRevealing} side="right" />
+      </>
+    ) : null;
 
   return (
     <>
@@ -63,7 +98,7 @@ export const ShellChrome = memo(function ShellChrome() {
         <div className="absolute inset-0 bg-w-sand/50" />
       </div>
       <div className="pointer-events-none fixed inset-0 z-20 text-w-text *:pointer-events-auto">
-        <AppHeader hidden={chromeHidden} floating={bare} boot={engine.shellBoot} org={orgPill} search={<TopSearch onSearch={nav.openPalette} />}>
+        <AppHeader hidden={chromeHidden} floating={bare} boot={engine.shellBoot} collapse={canRead} org={compact ? null : orgPill("header")} search={<TopSearch onSearch={nav.openPalette} />}>
           <AnimatePresence initial={false}>{bare && <motion.div key="exit-explore" {...POPOVER_MOTION} className="origin-right">{exitButton}</motion.div>}</AnimatePresence>
           {nav.worldLink?.kind === "place" && nav.linkedPlaceName && (
             <div className={cn(HUD_GROUP, "h-8")} role="group" aria-label={`Linked place ${nav.linkedPlaceName}`}>
@@ -83,9 +118,7 @@ export const ShellChrome = memo(function ShellChrome() {
             <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-w-line" />
           </div>
           {bellButton}
-          <button type="button" onClick={() => nav.profileAction("settings")} aria-label="Settings" title="Settings (Y)" className={cn(BAR_ICON, PHONE_HIDE)}>
-            <GearSix size={17} weight="bold" />
-          </button>
+          {settingsButton(PHONE_HIDE)}
           {profileMenu}
         </AppHeader>
         {canRead && (
@@ -99,6 +132,9 @@ export const ShellChrome = memo(function ShellChrome() {
             homeLabel={canWrite ? "Home" : "Loka"}
             homeIcon={canWrite ? House : undefined}
             onHome={canWrite ? () => nav.openHome(homeFront) : () => nav.shellHome(true)}
+            utility={railTop}
+            footer={railBottom}
+            help={helpMenu}
           />
         )}
         {canRead && (
@@ -110,7 +146,24 @@ export const ShellChrome = memo(function ShellChrome() {
             homeIcon={canWrite ? House : undefined}
             onHome={canWrite ? () => nav.openHome(homeFront) : () => nav.shellHome(false)}
             hidden={chromeHidden}
-            extra={[{ key: "settings", label: "Settings", icon: GearSix, active: nav.windowKey === "you", onClick: () => nav.profileAction("settings") }]}
+            extra={[
+              { key: "notes", label: "Notifications", icon: Bell, badge: notes.unread, active: nav.notesOpen, onClick: nav.openNotes },
+              { key: "settings", label: "Settings", icon: GearSix, active: nav.windowKey === "you", onClick: () => nav.profileAction("settings") },
+            ]}
+            head={(close) => (
+              <div className="flex items-center gap-2">
+                {compact && phone && <div className="min-w-0 flex-1 empty:hidden">{orgPill("sheet")}</div>}
+                <div className="min-w-0 flex-1">
+                  <TopSearch
+                    onSearch={() => {
+                      close();
+                      nav.openPalette();
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+            foot={(close) => <ProfileMenuBody me={me} progress={record} onAction={nav.profileAction} onDone={close} />}
           />
         )}
       </div>
@@ -125,6 +178,7 @@ export const ShellStageHud = memo(function ShellStageHud() {
   const { bare, hudHide } = useWorldChromeSlice();
   const { me, notes, regionId, regionDetail, feed } = data;
   const { started, pinned, setPinned, setImmersive, touch, focus, focusAgent, scene, sceneRoom, engineRef } = engine;
+  const wide = useMediaQuery("(min-width: 1024px)", true);
 
   const stopExploring = () => {
     setImmersive(false);
@@ -151,7 +205,7 @@ export const ShellStageHud = memo(function ShellStageHud() {
     <>
       {started && !nav.windowOpen && (
         <div
-          style={{ transform: bare && pinned ? `translate(${SHELL_LEFT}, ${SHELL_TOP})` : "translate(0px, 0px)" }}
+          style={{ transform: bare && pinned ? `translate(var(--shell-left, ${SHELL_LEFT}), ${STAGE_TOP})` : "translate(0px, 0px)" }}
           className={cn("absolute left-3 top-3 z-30 flex items-center gap-1.5 transition-[transform,opacity] duration-180 ease-w-out motion-reduce:transition-none", hudHide)}
         >
           <button
@@ -175,7 +229,7 @@ export const ShellStageHud = memo(function ShellStageHud() {
             </span>
           </button>
           <AnimatePresence initial={false}>
-            {!(bare && pinned) && (
+            {(!(bare && pinned) || !wide) && (
               <motion.div key="explore-exit" {...POPOVER_MOTION} className="flex origin-left items-center gap-1.5">
                 {exitButton}
               </motion.div>
@@ -188,6 +242,17 @@ export const ShellStageHud = memo(function ShellStageHud() {
               </motion.div>
             )}
           </AnimatePresence>
+          {!wide && nav.worldLink?.kind === "place" && nav.linkedPlaceName && (
+            <div className={cn(HUD_GROUP, "h-8 min-w-0")} role="group" aria-label={`Linked place ${nav.linkedPlaceName}`}>
+              <button type="button" onClick={() => openWorldLink("place", nav.worldLink!.id)} className="flex min-w-0 max-w-40 items-center gap-1.5 px-2 text-w-sm font-semibold hover:bg-w-field">
+                <MapPin size={14} weight="fill" className="shrink-0" />
+                <span className="truncate">{nav.linkedPlaceName}</span>
+              </button>
+              <button type="button" aria-label={`Close ${nav.linkedPlaceName} link`} onClick={nav.clearWorldLink} className="grid w-8 shrink-0 place-items-center hover:bg-w-field">
+                <X size={13} weight="bold" />
+              </button>
+            </div>
+          )}
         </div>
       )}
 

@@ -28,7 +28,7 @@ export interface SearchPickerGroup {
 }
 
 const GROUP = "**:[[cmdk-group-heading]]:px-2.5 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:pt-2 **:[[cmdk-group-heading]]:text-w-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-w-muted";
-const ROW = "relative z-1 flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 data-[selected=true]:text-w-strong data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-40";
+const ROW = "relative z-1 flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-w-sm font-medium text-w-text2 outline-hidden transition-colors duration-100 data-[selected=true]:text-w-strong data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-40";
 
 export function SearchPicker({
   trigger,
@@ -123,7 +123,7 @@ export function SearchPicker({
             loop
             filter={filterMode === "fuzzy" ? defaultFilter : (_value, search, keywords) => matchesQuery(search, ...(keywords ?? [])) ? 1 : 0}
           >
-            <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">
+            <div className="flex items-center gap-2 border-b border-w-line px-3">
               <MagnifyingGlass size={14} weight="bold" aria-hidden className="shrink-0 text-w-muted" />
               <Command.Input
                 ref={inputRef}

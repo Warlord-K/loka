@@ -492,7 +492,7 @@ function AutoContextRow({ agentId, agentName, context }: { agentId: string; agen
               commit();
             }
           }}
-          className="h-8 w-24 min-w-0 rounded-lg border-2 border-w-ink bg-w-field px-2 text-w-sm tabular-nums outline-hidden transition-shadow duration-150 placeholder:text-w-faint focus:shadow-[0_2px_0_rgb(var(--w-ink))] disabled:opacity-60 motion-reduce:transition-none"
+          className="h-8 w-24 min-w-0 rounded-md border border-w-line2 bg-w-field px-2 text-w-sm tabular-nums outline-hidden transition-[border-color,box-shadow] duration-150 placeholder:text-w-faint focus:border-w-teal focus:shadow-[0_0_0_3px_rgb(var(--w-teal)/0.2)] disabled:opacity-60 motion-reduce:transition-none"
         />
         <span className="min-w-0 flex-1 whitespace-nowrap truncate text-w-xs tabular-nums text-w-muted">{max ? `of ${max.toLocaleString()}` : "window unknown"}</span>
         {saved !== null && (
@@ -635,7 +635,7 @@ export function ContextButton({
             aria-label={label}
             className={cn(
               context || loading
-                ? cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-w-line/80 bg-w-card/70 px-2 text-w-xs font-semibold tabular-nums transition-[background-color,border-color,color] duration-150 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong data-[state=open]:border-w-ink data-[state=open]:bg-w-sand data-[state=open]:text-w-strong pointer-coarse:h-10", ratio !== null && ratio >= CONTEXT_WARN_RATIO && tone.text)
+                ? cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-w-line/80 bg-w-card/70 px-2 text-w-xs font-semibold tabular-nums transition-[background-color,border-color,color] duration-150 hover:border-w-line2 hover:bg-w-sand hover:text-w-strong data-[state=open]:border-w-ink data-[state=open]:bg-w-sand data-[state=open]:text-w-strong touch:h-10", ratio !== null && ratio >= CONTEXT_WARN_RATIO && tone.text)
                 : cn(GHOST_ICON_BTN, "data-[state=open]:bg-w-sand data-[state=open]:text-w-strong"),
             )}
           >

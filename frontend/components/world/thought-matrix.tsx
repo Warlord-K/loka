@@ -78,7 +78,7 @@ function subscribeTheme(repaint: () => void): () => void {
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "class"],
+      attributeFilter: ["data-theme", "data-loka-palette", "class"],
     });
   }
   return () => {
@@ -117,6 +117,19 @@ function rgba(rgb: string, alpha: number): string {
 function hashCell(col: number, row: number, phase: number): number {
   const n = Math.sin(col * 12.9898 + row * 78.233 + phase * 1.7) * 43758.5453;
   return n - Math.floor(n);
+}
+
+function paintHalftoneCell(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
+  const radius = size / 2;
+  const cx = x + radius;
+  const cy = y + radius;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - radius);
+  ctx.lineTo(cx + radius, cy);
+  ctx.lineTo(cx, cy + radius);
+  ctx.lineTo(cx - radius, cy);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function sizeCanvas(canvas: HTMLCanvasElement, fallbackW: number, fallbackH: number): { ctx: CanvasRenderingContext2D; w: number; h: number } | null {
@@ -175,13 +188,13 @@ function paintLive(
       const centerDist = Math.abs((r - (rows - 1) / 2) / Math.max(1, (rows - 1) / 2));
       const yNorm = 1 - centerDist;
       const noise = hashCell(c, r, Math.floor(t * 6.5));
-      const x = c * step;
+      const x = c * step + (r % 2) * (step / 2);
       const y = oy + r * step;
 
       if (dist >= 0 && dist <= 1) {
         if (noise > 0.18 || yNorm > 0.55) {
           ctx.fillStyle = rgba(palette.accent, dist === 0 ? 0.96 : 0.62);
-          ctx.fillRect(x, y, cell, cell);
+          paintHalftoneCell(ctx, x, y, cell);
         }
       } else if (dist > 1) {
         const trail = Math.max(0.18, 1 - dist / (cols * 1.1));
@@ -189,11 +202,11 @@ function paintLive(
         if (noise < density * trail) {
           const core = noise < density * 0.5;
           ctx.fillStyle = rgba(palette.strong, core ? 0.86 * trail : 0.32 * trail);
-          ctx.fillRect(x, y, cell, cell);
+          paintHalftoneCell(ctx, x, y, cell);
         }
       } else if (c < cols && noise < 0.09 * yNorm) {
         ctx.fillStyle = rgba(palette.strong, 0.14);
-        ctx.fillRect(x, y, cell, cell);
+        paintHalftoneCell(ctx, x, y, cell);
       }
     }
   }

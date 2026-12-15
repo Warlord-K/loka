@@ -353,7 +353,7 @@ impl WorldStore {
             bail!("give the exact command, up to 4000 characters");
         }
         let parts = crate::command_rules::commands(command).map_err(|why| anyhow::anyhow!("that command {why}"))?;
-        if parts.iter().flatten().any(|word| word.contains(['*', '?', '[', '~', '$', '`'])) {
+        if parts.iter().flatten().any(|word| !crate::command_rules::plain_host_word(word)) {
             bail!("allowed commands run without a shell, so name files and folders plainly: no wildcards, ~ or variables");
         }
         if parts.iter().any(|words| clean_words(words).is_err()) {

@@ -389,7 +389,7 @@ function ControlButton({ control, disabled, onToggle, className, compact = false
       disabled={disabled}
       onClick={onToggle}
       title={compact ? label : undefined}
-      className={cn(BTN_SECONDARY_SM, compact && "w-8 justify-center px-0 @[24rem]/bview:w-auto @[24rem]/bview:px-2.5", control && "bg-w-invert text-w-oninvert hover:bg-w-invert", className)}
+      className={cn(BTN_SECONDARY_SM, compact && "w-8 justify-center px-0 @[24rem]/bview:w-auto @[24rem]/bview:px-2.5", control && "bg-w-action text-w-onaction hover:bg-w-action-hover", className)}
     >
       <Cursor size={14} weight={control ? "fill" : "bold"} className="shrink-0" />
       <span className={cn(compact && "hidden @[24rem]/bview:inline")}>{label}</span>
@@ -583,7 +583,7 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
           e.dataTransfer.effectAllowed = "copy";
           e.dataTransfer.setData(EMBED_DRAG, embedDragData({ kind: "browser", target: browserTarget(agent.id, questId) }, questTitle ?? undefined));
         }}
-        className="flex h-10 shrink-0 cursor-grab items-center gap-1.5 border-b-2 border-w-line pl-2 pr-1 active:cursor-grabbing @[18rem]/bview:h-11 @[18rem]/bview:gap-2 @[18rem]/bview:pl-2.5 @[18rem]/bview:pr-1.5"
+        className="flex h-10 shrink-0 cursor-grab items-center gap-1.5 border-b border-w-line pl-2 pr-1 active:cursor-grabbing @[18rem]/bview:h-11 @[18rem]/bview:gap-2 @[18rem]/bview:pl-2.5 @[18rem]/bview:pr-1.5"
       >
         <AgentFace agent={agent} size={22} />
         <div className="min-w-0 flex-1 leading-tight">
@@ -602,7 +602,7 @@ function BrowserView({ agent, questId, questTitle, help, expanded, onExpand, onC
         </div>
       </header>
       {help && (
-        <div className="flex flex-wrap items-center gap-2 border-b-2 border-w-line bg-w-aqua/60 px-2.5 py-2 text-w-sm">
+        <div className="flex flex-wrap items-center gap-2 border-b border-w-line bg-w-aqua/60 px-2.5 py-2 text-w-sm">
           <p className="min-w-0 flex-1 text-w-text">
             {answered ? (answered === HELP_DONE ? `Thanks. ${agent.name} carries on.` : `Told ${agent.name}.`) : `Do the ${site} part here, then press Done.`}
           </p>
@@ -670,7 +670,7 @@ export function BrowserTile({ agentId, questId, name, hidden }: { agentId: strin
         corner={live && <ControlButton control={control} disabled={false} onToggle={() => setControl((on) => !on)} className="nodrag" />}
       />
       {view.url && (
-        <p className="truncate border-t-2 border-w-line px-2 py-1 text-w-2xs text-w-muted" title={view.url}>
+        <p className="truncate border-t border-w-line px-2 py-1 text-w-2xs text-w-muted" title={view.url}>
           {view.url}
         </p>
       )}
@@ -699,7 +699,7 @@ export function BrowserViews({ agents }: { agents: WorldAgent[] }) {
   };
 
   return (
-    <div className="pointer-events-none fixed right-3 top-26 z-55 flex max-h-[calc(100dvh-8rem-var(--shell-bottom,0rem))] max-w-[calc(100vw-1.5rem)] flex-row-reverse flex-wrap-reverse items-start justify-start gap-3 sm:right-4 md:top-29">
+    <div className="pointer-events-none fixed right-3 top-[calc(var(--shell-top,3.25rem)+3.25rem)] z-55 flex max-h-[calc(100dvh-8rem-var(--shell-bottom,0rem))] max-w-[calc(100vw-1.5rem)] flex-row-reverse flex-wrap-reverse items-start justify-start gap-3 sm:right-4 md:top-[calc(var(--shell-top,3.25rem)+4rem)]">
       <AnimatePresence initial={false}>
         {[...views].reverse().map((request) => {
           const agent = agents.find((a) => a.id === request.agentId);

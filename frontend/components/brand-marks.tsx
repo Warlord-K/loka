@@ -118,6 +118,69 @@ export function XMark({ size = 14, className }: BrandMarkProps) {
   );
 }
 
+export function GoogleDriveMark({ size = 16, className }: BrandMarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden className={cn("shrink-0", className)}>
+      <path d="M8.5 3.5h7l6.5 11.2-3.5 6.1L12 9.6 8.5 3.5z" fill="#FFBA00" />
+      <path d="M2 14.7 8.5 3.5 12 9.6 5.5 20.8 2 14.7z" fill="#00AC47" />
+      <path d="M5.5 20.8 9 14.7h13l-3.5 6.1h-13z" fill="#2684FC" />
+      <path d="M5.5 20.8 9 14.7H2l3.5 6.1z" fill="#0066DA" />
+      <path d="M18.5 20.8 22 14.7h-6.5l3 6.1z" fill="#EA4335" />
+    </svg>
+  );
+}
+
+export function GoogleDocsMark({ size = 16, className }: BrandMarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden className={cn("shrink-0", className)}>
+      <path d="M6 2h8.5L20 7.5V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="#4285F4" />
+      <path d="M14.5 2 20 7.5h-4a1.5 1.5 0 0 1-1.5-1.5V2z" fill="#A1C2FA" />
+      <path d="M7.5 11.5h9v1.5h-9v-1.5zm0 3h9V16h-9v-1.5zm0 3h6V19h-6v-1.5z" fill="#fff" />
+    </svg>
+  );
+}
+
+export function GoogleSheetsMark({ size = 16, className }: BrandMarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden className={cn("shrink-0", className)}>
+      <path d="M6 2h8.5L20 7.5V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="#0F9D58" />
+      <path d="M14.5 2 20 7.5h-4a1.5 1.5 0 0 1-1.5-1.5V2z" fill="#87CEAC" />
+      <path d="M7.5 11.2h9v7.3h-9v-7.3zm1.4 1.4v1.6h2.6v-1.6H8.9zm3.8 0v1.6h2.4v-1.6h-2.4zm-3.8 2.8v1.7h2.6v-1.7H8.9zm3.8 0v1.7h2.4v-1.7h-2.4z" fill="#fff" />
+    </svg>
+  );
+}
+
+export function GoogleSlidesMark({ size = 16, className }: BrandMarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden className={cn("shrink-0", className)}>
+      <path d="M6 2h8.5L20 7.5V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="#F4B400" />
+      <path d="M14.5 2 20 7.5h-4a1.5 1.5 0 0 1-1.5-1.5V2z" fill="#FBE08C" />
+      <path d="M7.5 11.5h9v6.5h-9v-6.5zm1.5 1.5v3.5h6V13H9z" fill="#fff" />
+    </svg>
+  );
+}
+
+export function GoogleFormsMark({ size = 16, className }: BrandMarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden className={cn("shrink-0", className)}>
+      <path d="M6 2h8.5L20 7.5V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" fill="#7248B9" />
+      <path d="M14.5 2 20 7.5h-4a1.5 1.5 0 0 1-1.5-1.5V2z" fill="#C4B0E6" />
+      <circle cx="8.3" cy="12.2" r="0.9" fill="#fff" />
+      <circle cx="8.3" cy="15.2" r="0.9" fill="#fff" />
+      <circle cx="8.3" cy="18.2" r="0.9" fill="#fff" />
+      <path d="M10.4 11.5h6.1V13h-6.1v-1.5zm0 3h6.1V16h-6.1v-1.5zm0 3h6.1V19h-6.1v-1.5z" fill="#fff" />
+    </svg>
+  );
+}
+
+export function DiscordMark({ size = 16, className }: BrandMarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="#5865F2" aria-hidden className={cn("shrink-0", className)}>
+      <path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
+    </svg>
+  );
+}
+
 export function GoogleMeetMark({ size = 16, className }: BrandMarkProps) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden className={cn("shrink-0", className)}>
@@ -349,6 +412,23 @@ export function IntegrationMark({
     case "google-meet":
     case "meet":
       return <GoogleMeetMark size={size} className={className} />;
+    case "google-drive":
+    case "drive":
+      return <GoogleDriveMark size={size} className={className} />;
+    case "google-docs":
+    case "docs":
+      return <GoogleDocsMark size={size} className={className} />;
+    case "google-sheets":
+    case "sheets":
+      return <GoogleSheetsMark size={size} className={className} />;
+    case "google-slides":
+    case "slides":
+      return <GoogleSlidesMark size={size} className={className} />;
+    case "google-forms":
+    case "forms":
+      return <GoogleFormsMark size={size} className={className} />;
+    case "discord":
+      return <DiscordMark size={size} className={className} />;
     case "linear":
       return <LinearMark size={size} className={className} />;
     case "notion":

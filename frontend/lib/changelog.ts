@@ -6,10 +6,24 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
-    date: "2026-12-14",
+    date: "2026-12-15",
     title: "Cmd W closes the tab in front",
     items: [
       "**Cmd W closes the tab in front**: it closes the focused tab or split instead of hiding the whole window, and falls back to closing the window only when no tab can close.",
+    ],
+  },
+  {
+    date: "2026-12-14",
+    title: "Connect your tools during setup, a welcome guide and help one click away",
+    items: [
+      "**Connect your tools during setup**: first-time setup offers GitHub, Slack, Linear, Notion, Gmail and Google Calendar in one step, each with a line on what it unlocks, and you can skip it and connect later.",
+      "**Welcome to Loka page**: setup writes a short guide into your Pages that you can ask your agent about, and a Getting started checklist on Home ticks itself off as you read it, connect a tool, hand off a task, set a schedule and more.",
+      "**Help at the bottom of the sidebar**: keyboard shortcuts, the newest changes and app updates in one menu, with a count when something is new.",
+      "**Cmd K knows what is open**: with a page, task or agent chat in front, Cmd K shows it at the top so you can ask about it in one line, or press Backspace to search everything.",
+      "**New portraits and dark palettes**: Risograph-style portraits, an avatar picker you roll like a wall of characters in setup and Settings, and Classic, Deep Ink, Espresso or Pine for dark mode.",
+      "Link previews show richer cards for more sites and connected tools, chat navigation is steadier, and browser tabs name the screen you are on, like Pages › Welcome to Loka.",
+      "Tasks on your Mac sign and publish commits cleanly with commit signing on, run approved commands that open web links, see Xcode and Metal tools in the sandbox, run condition waits and scripts inside the task folder, and publish without waiting behind other running tasks.",
+      "Connected tools work across chats and tasks, long Gemini sessions compact before they stall, Vertex Gemini keeps valid thinking levels across tool calls, and you can set an agent's default thinking effort.",
     ],
   },
   {

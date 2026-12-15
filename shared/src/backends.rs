@@ -4,6 +4,9 @@ pub const OPENCODE: &str = "opencode";
 pub const ENABLE_OPENCODE_ENV: &str = "WORLD_ENABLE_OPENCODE";
 pub const OMP_CHAT_THINKING_ENV: &str = "WORLD_OMP_CHAT_THINKING";
 pub const OMP_THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub const EFFORT_ORDER: &[&str] = OMP_THINKING_LEVELS;
+pub const AGENT_REASONING_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+pub const REASONING_EFFORT_ERROR: &str = "reasoning_effort must be minimal, low, medium, high, xhigh, max, or default";
 pub const DEFAULT_OMP_CHAT_THINKING: &str = "low";
 pub const AGENT_CLIS: [&str; 5] = ["claude", "codex", "cursor", OPENCODE, "omp"];
 pub const OPENCODE_DISABLED: &str =
@@ -76,6 +79,90 @@ pub fn omp_chat_thinking_from(value: Option<&str>) -> Option<String> {
 
 pub fn omp_chat_thinking() -> Option<String> {
     omp_chat_thinking_from(std::env::var(OMP_CHAT_THINKING_ENV).ok().as_deref())
+}
+
+fn gemini_supports_minimal(short: &str) -> bool {
+    if short.starts_with("gemini-3.7-") || short.starts_with("gemini-3.8-") || short.starts_with("gemini-4-") {
+        return false;
+    }
+    short.contains("flash") || short.contains("lite")
+}
+
+fn omp_model_efforts(model: &str) -> &'static [&'static str] {
+    let lower = model.trim().to_ascii_lowercase();
+    let short = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let is_google_vertex_or_gemini = lower.contains("google-vertex/")
+        || lower.contains("vertex")
+        || short.starts_with("gemini");
+    if is_google_vertex_or_gemini {
+        if gemini_supports_minimal(short) {
+            return &["minimal", "low", "medium", "high"];
+        }
+        return &["low", "medium", "high"];
+    }
+    if short.starts_with("claude") {
+        return &["low", "medium", "high", "xhigh", "max"];
+    }
+    OMP_THINKING_LEVELS
+}
+
+pub fn supported_efforts(cli: &str, model: &str) -> &'static [&'static str] {
+    match cli {
+        "claude" => &["low", "medium", "high", "xhigh", "max"],
+        "codex" => &["minimal", "low", "medium", "high", "xhigh"],
+        "omp" => omp_model_efforts(model),
+        _ => &[],
+    }
+}
+
+fn effort_rank(level: &str) -> Option<usize> {
+    EFFORT_ORDER.iter().position(|candidate| *candidate == level)
+}
+
+pub fn clamp_effort_against(effort: &str, supported: &[&str]) -> Option<String> {
+    let level = effort.trim().to_ascii_lowercase();
+    if level.is_empty() || supported.is_empty() {
+        return None;
+    }
+    if supported.iter().any(|candidate| candidate.eq_ignore_ascii_case(&level)) {
+        return Some(level);
+    }
+    let target = effort_rank(&level)?;
+    supported
+        .iter()
+        .filter_map(|candidate| {
+            let normalized = candidate.trim().to_ascii_lowercase();
+            effort_rank(&normalized).map(|rank| (rank.abs_diff(target), rank, normalized))
+        })
+        .min_by_key(|(distance, rank, _)| (*distance, *rank))
+        .map(|(_, _, normalized)| normalized)
+}
+
+pub fn clamp_effort(cli: &str, model: &str, effort: Option<&str>) -> Option<String> {
+    clamp_effort_against(effort?, supported_efforts(cli, model))
+}
+pub fn parse_agent_reasoning_effort(
+    raw: Option<&Value>,
+    cli: &str,
+    model: &str,
+) -> std::result::Result<Option<Option<String>>, String> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    let Some(text) = value.as_str() else {
+        return Err(REASONING_EFFORT_ERROR.to_string());
+    };
+    let trimmed = text.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || matches!(trimmed.as_str(), "default" | "inherit" | "none") {
+        return Ok(Some(None));
+    }
+    if !AGENT_REASONING_EFFORTS.contains(&trimmed.as_str()) {
+        return Err(REASONING_EFFORT_ERROR.to_string());
+    }
+    Ok(Some(clamp_effort(cli, model, Some(&trimmed))))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,5 +303,50 @@ mod tests {
         assert_eq!(omp_chat_thinking_from(Some("inherit")), None);
         assert_eq!(omp_chat_thinking_from(Some("")), None);
         assert_eq!(omp_chat_thinking_from(Some("bogus")).as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn clamp_effort_normalizes_unsupported_levels_across_clis_and_models() {
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-4-neon", Some("minimal")).as_deref(), Some("low"));
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-4-neon", Some("off")).as_deref(), Some("low"));
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-4-neon", Some("xhigh")).as_deref(), Some("high"));
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-4-neon", Some("max")).as_deref(), Some("high"));
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-4-neon", Some("medium")).as_deref(), Some("medium"));
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-3-flash", Some("minimal")).as_deref(), Some("minimal"));
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-3.7-flash", Some("minimal")).as_deref(), Some("low"));
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-3.8-flash", Some("minimal")).as_deref(), Some("low"));
+        assert_eq!(clamp_effort("claude", "sonnet", Some("minimal")).as_deref(), Some("low"));
+        assert_eq!(clamp_effort("codex", "gpt-5.4", Some("max")).as_deref(), Some("xhigh"));
+        assert_eq!(clamp_effort("codex", "gpt-5.4", Some("minimal")).as_deref(), Some("minimal"));
+        assert_eq!(clamp_effort("cursor", "sonnet", Some("high")), None);
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-4-neon", Some("bogus")), None);
+        assert_eq!(clamp_effort("omp", "google-vertex/gemini-4-neon", None), None);
+    }
+
+    #[test]
+    fn parse_agent_reasoning_effort_clamps_clears_and_rejects_invalid() {
+        assert_eq!(parse_agent_reasoning_effort(None, "omp", "google-vertex/gemini-4-neon"), Ok(None));
+        assert_eq!(parse_agent_reasoning_effort(Some(&Value::Null), "omp", "google-vertex/gemini-4-neon"), Ok(Some(None)));
+        assert_eq!(parse_agent_reasoning_effort(Some(&json!("default")), "omp", "google-vertex/gemini-4-neon"), Ok(Some(None)));
+        assert_eq!(parse_agent_reasoning_effort(Some(&json!("")), "omp", "google-vertex/gemini-4-neon"), Ok(Some(None)));
+        assert_eq!(
+            parse_agent_reasoning_effort(Some(&json!("minimal")), "omp", "google-vertex/gemini-4-neon"),
+            Ok(Some(Some("low".to_string()))),
+        );
+        assert_eq!(
+            parse_agent_reasoning_effort(Some(&json!("xhigh")), "omp", "google-vertex/gemini-4-neon"),
+            Ok(Some(Some("high".to_string()))),
+        );
+        assert_eq!(
+            parse_agent_reasoning_effort(Some(&json!("medium")), "omp", "google-vertex/gemini-4-neon"),
+            Ok(Some(Some("medium".to_string()))),
+        );
+        assert_eq!(
+            parse_agent_reasoning_effort(Some(&json!("minimal")), "codex", "gpt-5.4"),
+            Ok(Some(Some("minimal".to_string()))),
+        );
+        assert_eq!(parse_agent_reasoning_effort(Some(&json!("high")), "cursor", "sonnet"), Ok(Some(None)));
+        assert!(parse_agent_reasoning_effort(Some(&json!("turbo")), "omp", "google-vertex/gemini-4-neon").is_err());
+        assert!(parse_agent_reasoning_effort(Some(&json!(42)), "omp", "google-vertex/gemini-4-neon").is_err());
     }
 }

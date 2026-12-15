@@ -170,8 +170,11 @@ export const SurfaceHost = memo(function SurfaceHost() {
             data-app={nav.menu ? "" : undefined}
             data-app-rail={nav.menu && canRead ? "" : undefined}
             data-tabs={nav.menu && companionHost ? "" : undefined}
+            data-onboarding-stage={engine.onboardingActive ? "" : undefined}
             className={cn(
               "absolute inset-0 z-30 flex",
+              engine.onboardingActive && "transition-[opacity,visibility] duration-300 ease-w-out motion-reduce:duration-150",
+              engine.onboardingStageHidden && "pointer-events-none invisible opacity-0!",
               voice.callPill && "pt-[calc(max(0.5rem,env(safe-area-inset-top))+3.25rem)] sm:pt-[calc(max(0.5rem,env(safe-area-inset-top))+3.25rem)]",
               nav.menu ? "group/app bg-w-paper" : "items-end justify-center bg-w-scrim/30 p-3 sm:p-6",
             )}
@@ -234,7 +237,7 @@ export const SurfaceHost = memo(function SurfaceHost() {
                                     : nav.chatAgent ?? (nav.chatLast.agentId && chatAgents.some((a) => a.id === nav.chatLast.agentId) ? nav.chatLast.agentId : nav.chatLast.channelId ? null : mainId)
                                 }
                                 onSelect={nav.rememberChat}
-                                onNavigate={(target, request) => void nav.navigate(target, request)}
+                                onNavigate={(target, request) => void nav.navigate({ ...target, quiet: true }, request)}
                                 onBeginNavigation={nav.cancelPendingNavigation}
                                 talkable={chatAgents}
                                 mainId={mainId}
@@ -321,7 +324,7 @@ export const SurfaceHost = memo(function SurfaceHost() {
                                 nav.workbench && tabbed ? (
                                   benchView(true)
                                 ) : (
-                                  <FolderWorkshop agents={agents} meId={me?.id ?? null} onClose={nav.closeFolderShop} onHistory={nav.closeFolderShopToHistory} />
+                                  <FolderWorkshop agents={agents} meId={me?.id ?? null} onClose={nav.closeFolderShop} onHistory={nav.closeFolderShopToHistory} startNew />
                                 ),
                               )
                             ) : nav.browserOpen ? (

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Archive, CaretDown, ChatCircleDots, House, MagnifyingGlass, MapPin, PawPrint, Plus, Tree, User as UserIcon, UsersFour, UsersThree, X } from "@phosphor-icons/react";
+import { Archive, CaretDown, CaretRight, ChatCircleDots, House, MagnifyingGlass, PawPrint, Plus, Tree, User as UserIcon, UsersFour, UsersThree, X } from "@phosphor-icons/react";
 import { runtimeName } from "@/lib/model-names";
 import type { Team } from "@/lib/teams";
 import { cn } from "@/lib/utils";
@@ -18,7 +18,7 @@ import { RelativeTime } from "../relative-time";
 import { ownsAgent, ScopeToggle, useEveryone } from "../scope";
 import { CLOSE_BTN, EmptyStage, EmptyState, WindowHeader } from "../settings-shell";
 import { StarterTeamCard, prefetchStarterPlan } from "../starter-team-ui";
-import { BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, ITEM_CARD, PANEL, PILL_NEUTRAL, SECTION_TITLE, TAB, TAB_COUNT, TAB_OFF, TAB_ON, VIEW_TABS, WINDOW } from "../styles";
+import { BTN_PRIMARY, BTN_SECONDARY, FOCUS, ITEM_CARD, PANEL, PILL_NEUTRAL, SECTION_TITLE, TAB, TAB_COUNT, TAB_OFF, TAB_ON, VIEW_TABS, WINDOW } from "../styles";
 import { TeamsView } from "../teams-ui";
 import { Shimmer, STATUS_LABEL, StatusMark } from "../work-ui";
 import { useEscape } from "./helpers";
@@ -113,7 +113,6 @@ export function Board({
   archived = [],
   viewer,
   places,
-  onVisit,
   onVisitPlace,
   onOpen,
   onOpenQuest,
@@ -181,6 +180,8 @@ export function Board({
   );
   const [agentFilter, setAgentFilter] = useState("");
   const [createTeamSignal, setCreateTeamSignal] = useState(0);
+  const [questCreate, setQuestCreate] = useState(0);
+  const [questHeaderCreate, setQuestHeaderCreate] = useState(false);
   const filteredAgents = useMemo(
     () =>
       agentFilter.trim()
@@ -213,8 +214,16 @@ export function Board({
           className="group-data-tabs/app:hidden"
           subtitle="Track agent and teammate tasks from brief to shipped."
           onClose={onClose}
+          actions={
+            questHeaderCreate && (
+              <button type="button" onClick={() => setQuestCreate((n) => n + 1)} aria-label="New task" title="New task" className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg:w-auto @lg:px-3!")}>
+                <Plus size={14} weight="bold" />
+                <span className="sr-only @lg:not-sr-only">New task</span>
+              </button>
+            )
+          }
         />
-        <QuestBoard active={active} agents={allAgents} viewer={viewer} onOpenAgent={onOpen} onOpenQuest={onOpenQuest} />
+        <QuestBoard active={active} agents={allAgents} viewer={viewer} onOpenAgent={onOpen} onOpenQuest={onOpenQuest} createSignal={questCreate} createInHeader onHeaderCreateChange={setQuestHeaderCreate} />
       </div>
     );
   }
@@ -235,7 +244,7 @@ export function Board({
               onClick={triggerAgentsCreate}
               aria-label={view === "teams" ? "New team" : "New agent"}
               title={view === "teams" ? "New team" : "New agent"}
-              className={cn(BTN_PRIMARY, "w-8 px-0 @lg:w-auto @lg:px-3")}
+              className={cn(BTN_PRIMARY, "w-8 px-0! touch:w-10 @lg:w-auto @lg:px-3!")}
             >
               <Plus size={14} weight="bold" />
               <span className="sr-only @lg:not-sr-only">{view === "teams" ? "New team" : "New agent"}</span>
@@ -266,18 +275,31 @@ export function Board({
             {count > 0 && <span className={TAB_COUNT}>{count}</span>}
           </button>
         ))}
-        {showHeaderCreate && (
-          <button
-            type="button"
-            onClick={triggerAgentsCreate}
-            aria-label={view === "teams" ? "New team" : "New agent"}
-            title={view === "teams" ? "New team" : "New agent"}
-            className={cn(BTN_PRIMARY, "ml-auto hidden! w-8 self-center px-0 @lg:w-auto @lg:px-3 group-data-tabs/app:inline-flex!")}
-          >
-            <Plus size={14} weight="bold" />
-            <span className="sr-only @lg:not-sr-only">{view === "teams" ? "New team" : "New agent"}</span>
-          </button>
-        )}
+        <div className="ml-auto flex shrink-0 items-center gap-2 self-center pl-2">
+          {view === "residents" && agents.length > 0 && (
+            <>
+              {agentFilter && (
+                <span className="hidden text-w-xs tabular-nums text-w-muted @2xl:inline">
+                  {filteredAgents.length} of {agents.length}
+                </span>
+              )}
+              <FilterField value={agentFilter} onChange={setAgentFilter} placeholder="Filter agents" className="w-40 @2xl:w-56" />
+              <ScopeToggle others={othersAgents} />
+            </>
+          )}
+          {showHeaderCreate && (
+            <button
+              type="button"
+              onClick={triggerAgentsCreate}
+              aria-label={view === "teams" ? "New team" : "New agent"}
+              title={view === "teams" ? "New team" : "New agent"}
+              className={cn(BTN_PRIMARY, "hidden! w-8 px-0! touch:w-10 @lg:w-auto @lg:px-3! group-data-tabs/app:inline-flex!")}
+            >
+              <Plus size={14} weight="bold" />
+              <span className="sr-only @lg:not-sr-only">{view === "teams" ? "New team" : "New agent"}</span>
+            </button>
+          )}
+        </div>
       </div>
       <div key={view} className="flex min-h-0 flex-1 animate-[fade-in_160ms_ease-out] flex-col motion-reduce:animate-none">
         {view === "teams" ? (
@@ -295,22 +317,6 @@ export function Board({
           <div className="@container/agents min-h-0 flex-1 overflow-y-auto">
             <div className="mx-auto flex min-h-full w-full max-w-7xl flex-col space-y-5 px-4 py-5 @lg/agents:px-6">
               {canCreate && viewer && startingOut && <StarterTeamCard agentCount={allAgents.length} />}
-              {agents.length > 0 && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <FilterField value={agentFilter} onChange={setAgentFilter} placeholder="Filter agents" className="min-w-40 max-w-64 flex-1" />
-                  {agentFilter && (
-                    <span className="text-w-xs tabular-nums text-w-muted">
-                      {filteredAgents.length} of {agents.length}
-                    </span>
-                  )}
-                  <div className="ml-auto flex flex-wrap items-center gap-2.5 text-w-xs text-w-muted">
-                    <span className="hidden tabular-nums @lg/agents:inline">
-                      {agents.filter((a) => dedupeAgentJobs(a.jobs).length > 0).length} active{usage ? ` · ${usage}` : ""}
-                    </span>
-                    <ScopeToggle others={othersAgents} />
-                  </div>
-                </div>
-              )}
               {places.length > 0 && (
                 <section className="space-y-2">
                   <h3 className={SECTION_TITLE}>Places</h3>
@@ -368,69 +374,80 @@ export function Board({
               ) : (
                 <div className="space-y-6">
                   {filteredTeamGroups.map((group) => (
-                    <section key={group.key} className="space-y-2.5">
+                    <section key={group.key} className="space-y-2">
                       {group.label && (
                         <h3 className="flex items-center gap-2 text-w-xs font-semibold text-w-muted">
-                          <UsersFour size={14} weight="duotone" className="shrink-0 text-w-link" />
-                          <span>{group.label}</span>
+                          {group.key === "none" ? (
+                            <span className="flex items-center gap-2 px-1">{group.label}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onViewChange("teams");
+                                onTeamFocus?.(group.key);
+                              }}
+                              title={`Open ${group.label}`}
+                              className={cn(FOCUS, "group/team -mx-1 flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 transition-colors hover:bg-w-sand/70 hover:text-w-strong")}
+                            >
+                              <UsersFour size={14} weight="duotone" className="shrink-0 text-w-link" />
+                              <span className="truncate">{group.label}</span>
+                              <CaretRight size={11} weight="bold" className="shrink-0 text-w-faint opacity-0 transition-opacity group-hover/team:opacity-100 group-focus-visible/team:opacity-100" />
+                            </button>
+                          )}
                           <span className="rounded-[0.25rem] bg-w-sand px-1.5 py-px text-w-3xs font-semibold tabular-nums text-w-text2">{group.agents.length}</span>
                         </h3>
                       )}
-                      <ul className="grid grid-cols-1 gap-3 @xl/agents:grid-cols-2 @4xl/agents:grid-cols-3 @7xl/agents:grid-cols-4">
+                      <ul className="grid grid-cols-1 gap-2.5 @xl/agents:grid-cols-2 @4xl/agents:grid-cols-3 @7xl/agents:grid-cols-4">
                         {group.agents.map((a) => {
                           const agentJobs = dedupeAgentJobs(a.jobs);
                           const agentSpend = a.cost_usd > 0 ? formatUsage(a.cost_usd, a.tokens, false) : "";
                           return (
-                            <li
-                              key={`${group.key}:${a.id}`}
-                              className={cn(
-                                ITEM_CARD,
-                                "group flex flex-col gap-3 p-3.5",
-                              )}
-                            >
-                              <div className="flex items-start gap-3">
-                                <AgentFace agent={a} size="3rem" tall rounded="rounded-lg" />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="truncate text-w-base font-semibold text-w-strong">{a.name}</span>
-                                    <StatusMark status={a.status} working={agentJobs.length > 0} size={13} />
-                                  </div>
-                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                    <span className={cn(PILL_NEUTRAL, "max-w-full truncate")}>{runtimeName(a.cli, a.model)}</span>
-                                    {agentSpend && <span className="font-mono text-w-3xs tabular-nums text-w-muted">{agentSpend}</span>}
-                                  </div>
-                                </div>
-                              </div>
-                              <div className="rounded-lg border border-w-line/80 bg-w-paper/60 px-2.5 py-2 text-w-xs leading-snug text-w-text2">
+                            <li key={`${group.key}:${a.id}`} className="flex">
+                              <button
+                                type="button"
+                                onClick={() => onOpen(a.id)}
+                                {...prefetchers.agentProps(a)}
+                                aria-label={`Message ${a.name}`}
+                                title={`Message ${a.name}`}
+                                className={cn(ITEM_CARD, FOCUS, "group flex w-full flex-col gap-2.5 p-3 text-left")}
+                              >
+                              <span className="flex items-center gap-2.5">
+                                <AgentFace agent={a} size="2.5rem" tall rounded="rounded-md" />
+                                <span className="min-w-0 flex-1">
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="truncate text-w-sm font-semibold text-w-strong">{a.name}</span>
+                                    <StatusMark status={a.status} working={agentJobs.length > 0} size={12} />
+                                  </span>
+                                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-w-2xs text-w-muted">
+                                    <span className="shrink-0">{runtimeName(a.cli, a.model)}</span>
+                                    {agentSpend && <span className="min-w-0 truncate font-mono text-w-3xs tabular-nums">· {agentSpend}</span>}
+                                  </span>
+                                </span>
+                                <span aria-hidden className="grid size-7 shrink-0 place-items-center self-start rounded-md text-w-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 touch:opacity-100">
+                                  <ChatCircleDots size={16} weight="bold" />
+                                </span>
+                              </span>
+                              <span className="block min-h-[2lh] text-w-xs leading-snug text-w-text2">
                                 {agentJobs.length > 0 && a.status === "idle" ? (
                                   <Shimmer className="block line-clamp-2 font-medium wrap-break-word">
                                     {TRADES.find((t) => t.id === tradeFor(a))?.verb}: {agentJobs[0].title ?? "a task"}
                                     {agentJobs.length > 1 ? ` +${agentJobs.length - 1}` : ""}
                                   </Shimmer>
                                 ) : (
-                                  <p className="line-clamp-2 wrap-break-word" title={a.status_detail ?? undefined}>
+                                  <span className="line-clamp-2 wrap-break-word" title={a.status_detail ?? undefined}>
                                     {STATUS_LABEL[a.status]}
                                     {a.status_detail ? `: ${a.status_detail}` : ""}
-                                  </p>
+                                  </span>
                                 )}
-                              </div>
+                              </span>
                               {a.tags?.length > 0 && (
-                                <div className="flex flex-wrap gap-1">
+                                <span className="flex flex-wrap gap-1">
                                   {a.tags.slice(0, 5).map((t) => (
                                     <span key={t} className={PILL_NEUTRAL}>#{t}</span>
                                   ))}
-                                </div>
+                                </span>
                               )}
-                              <div className="mt-auto flex gap-2 pt-0.5">
-                                <button type="button" onClick={() => onOpen(a.id)} {...prefetchers.agentProps(a)} className={cn(BTN_SECONDARY_SM, "flex-1")}>
-                                  <ChatCircleDots size={14} weight="bold" />
-                                  Message
-                                </button>
-                                <button type="button" onClick={() => onVisit(a.id)} {...prefetchers.agentProps(a)} className={cn(BTN_SECONDARY_SM, "flex-1")}>
-                                  <MapPin size={14} weight="bold" />
-                                  Visit
-                                </button>
-                              </div>
+                              </button>
                             </li>
                           );
                         })}

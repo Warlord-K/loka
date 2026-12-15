@@ -45,13 +45,23 @@ async fn join_capped(handle: tokio::task::JoinHandle<(Vec<u8>, bool)>) -> (Vec<u
     }
 }
 
+const DEFAULT_SCRIPT_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
 fn resolve_working_dir(cwd: Option<&str>, workspaces_root: Option<&Path>) -> Result<PathBuf, String> {
-    let Some(root) = workspaces_root.filter(|root| root.is_dir()) else {
+    let cwd = cwd.map(str::trim).filter(|s| !s.is_empty());
+    let Some(root) = workspaces_root else {
         return match cwd {
             Some(raw) => Err(format!("working directory {raw} requires a workspace root")),
             None => Err("workspace root is unavailable for script execution".to_string()),
         };
     };
+    if !root.exists() {
+        std::fs::create_dir_all(root)
+            .map_err(|err| format!("could not create workspace root {}: {err}", root.display()))?;
+    }
+    if !root.is_dir() {
+        return Err(format!("workspace root {} is not a directory", root.display()));
+    }
     let canonical_root = root
         .canonicalize()
         .map_err(|err| format!("could not resolve workspace root {}: {err}", root.display()))?;
@@ -109,6 +119,9 @@ fn prepare_command(
         .kill_on_drop(true);
     crate::cli::configure_child_environment(&mut cmd, &env)
         .map_err(|err| format!("could not prepare script environment: {err}"))?;
+    if !cmd.as_std().get_envs().any(|(name, value)| name == "PATH" && value.is_some_and(|v| !v.is_empty())) {
+        cmd.env("PATH", DEFAULT_SCRIPT_PATH);
+    }
     for name in loka_shared::providers::env_names() {
         cmd.env_remove(name);
     }
@@ -135,7 +148,7 @@ pub async fn run_with(
 ) -> ScriptResult {
     let (cmd, working_dir, env) = match prepare_command(job, workspaces_root, granted_env) {
         Ok(prepared) => prepared,
-        Err(err) => return ScriptResult::failed(err),
+        Err(err) => return ScriptResult::terminal_failure(err),
     };
     let spec = sandbox_wrap::Spec {
         working_dir,
@@ -145,7 +158,7 @@ pub async fn run_with(
     };
     let (cmd, _temp) = match sandbox_wrap::wrap("script", cmd, &spec, &env) {
         Ok(wrapped) => wrapped,
-        Err(err) => return ScriptResult::failed(format!("sandbox unavailable for script schedule: {}", loka_shared::cli_errors::chain(&err))),
+        Err(err) => return ScriptResult::terminal_failure(format!("sandbox unavailable for script schedule: {}", loka_shared::cli_errors::chain(&err))),
     };
     let result = run_command(cmd, Duration::from_secs(job.spec.timeout_secs), job.spec.timeout_secs).await;
     redact_result(result, &env)
@@ -220,6 +233,7 @@ async fn run_command(mut cmd: Command, timeout: Duration, reported_timeout_secs:
         timed_out,
         truncated,
         error,
+        terminal: false,
     }
 }
 
@@ -329,6 +343,36 @@ mod tests {
         assert_eq!(ok_abs.exit_code, 0, "{ok_abs:?}");
         assert!(ok_abs.output.contains("found-in-quest"), "{ok_abs:?}");
 
+        let missing_id = uuid::Uuid::new_v4();
+        let missing_repo_rel = format!("tasks/{missing_id}/infra");
+        let missing_repo_dir = workspaces.join(&missing_repo_rel);
+        assert!(!missing_repo_dir.exists());
+        let missing_repo_job = ScriptJob {
+            schedule_id: uuid::Uuid::new_v4(),
+            spec: loka_shared::script_schedules::ScriptSpec::validated(
+                "pwd",
+                Some(&missing_repo_rel),
+                Some(10),
+                Some("missing repo wait"),
+            )
+            .unwrap(),
+            previous_hash: None,
+        };
+        let missing_res = run_with(&missing_repo_job, Some(&workspaces), &BTreeMap::new()).await;
+        assert_eq!(missing_res.exit_code, -1, "{missing_res:?}");
+        assert!(missing_res.terminal, "missing repo dir must fail terminally so waits wake immediately: {missing_res:?}");
+        assert!(missing_res.error.as_deref().unwrap_or("").contains("does not exist"), "{missing_res:?}");
+        assert!(!missing_repo_dir.exists(), "must never fabricate an empty repo directory on disk");
+
+        let fresh_root = base.join("fresh-workspaces");
+        assert!(!fresh_root.exists());
+        let omitted_cwd_job = ScriptJob {
+            schedule_id: uuid::Uuid::new_v4(),
+            spec: loka_shared::script_schedules::ScriptSpec::validated("pwd", Some("   "), Some(10), None).unwrap(),
+            previous_hash: None,
+        };
+        let (_, resolved_fresh, _) = prepare_command(&omitted_cwd_job, Some(&fresh_root), &BTreeMap::new()).unwrap();
+        assert_eq!(resolved_fresh, fresh_root.canonicalize().unwrap());
         let _ = std::fs::remove_dir_all(&base);
         if let Some(temp) = crate::cli::private_temp_dir(&repo_dir) {
             let _ = std::fs::remove_dir_all(temp);

@@ -28,7 +28,8 @@ import { useInputTags } from "./chat-input-anchors";
 import { CATALOG_CATEGORY_LABELS, catalogScore } from "./kit-catalog";
 import { openMessage, plainExcerpt } from "./message-links";
 import { StatusIcon } from "./quest-ui";
-import { CHUNKY } from "./styles";
+import { CHUNKY, PILL_NEUTRAL } from "./styles";
+import { useCopy } from "@/lib/copy";
 import { focusTodo } from "./todos-ui";
 import { CANVAS_KIND_LABEL, openReport, type CanvasKind } from "@/lib/reports";
 import { openPractice, startPractice, subjectLabel } from "@/lib/practice";
@@ -36,7 +37,8 @@ import { CHANGELOG, changelogDate, openChangelog } from "@/lib/changelog";
 import { desktopApi, isDesktopApp } from "@/lib/desktop";
 import { stepTextScale } from "@/lib/text-scale";
 import { COARSE_HIDE, KeyHints, Keys, hintKeys, isMac } from "./keycap";
-import { useThemeMode } from "./theme";
+import { useDarkPalette, useThemeMode } from "./theme";
+import { DARK_PALETTES } from "@/lib/theme";
 import { useSoundPrefs } from "./sounds";
 import { latestOnly } from "@/lib/latest";
 import { setMusicOn, skipMusic, toggleMusicPause, useMusic } from "./music";
@@ -194,6 +196,11 @@ export interface PaletteTabActions {
 
 const NO_TERMINALS = (): TerminalSummary[] => [];
 
+export type PaletteContext = { kind: "report" | "quest" | "agent"; id: string; title: string };
+
+const CONTEXT_NOUN: Record<PaletteContext["kind"], string> = { report: "page", quest: "task", agent: "chat" };
+const CONTEXT_LABEL: Record<PaletteContext["kind"], string> = { report: "Page", quest: "Task", agent: "Chat" };
+
 interface PaletteAction {
   id: string;
   label: string;
@@ -252,7 +259,9 @@ export function DesktopCommandPalette({
   mainAgent,
   onJump,
   initialSearch = "",
+  context = null,
 }: {
+  context?: PaletteContext | null;
   mainAgent: WorldAgent | null;
   onJump: (jump: PaletteJump, request?: NavigationRequest) => void;
   initialSearch?: string;
@@ -297,8 +306,11 @@ export function DesktopCommandPalette({
   const previousFocus = useRef<HTMLElement | null>(null);
   const [questControls, setQuestControls] = useState(0);
   const [search, setSearch] = useState("");
+  const [scoped, setScoped] = useState(true);
+  const [linkCopied, copyLink] = useCopy();
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
+    setScoped(true);
     if (!open) return setSearch("");
     setSearch(initialSearch);
     const frame = window.requestAnimationFrame(() => {
@@ -342,17 +354,26 @@ export function DesktopCommandPalette({
   const [selected, setSelected] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
   const shownSearch = useRef(search);
+  const shownFor = useRef<string | null>(null);
+  const openedFor = open ? `${context?.kind ?? ""}:${context?.id ?? ""}:${scoped}` : null;
   useLayoutEffect(() => {
-    const changed = shownSearch.current !== search;
+    const changed = shownSearch.current !== search || shownFor.current !== openedFor;
     shownSearch.current = search;
+    shownFor.current = openedFor;
     if (!changed && !results) return;
-    const list = listRef.current;
-    const current = list?.querySelector('[cmdk-item][data-selected="true"]');
-    if (!list || (!changed && current && current.getAttribute("data-value") !== TELL)) return;
-    const first = list.querySelector(`[cmdk-item]:not([aria-disabled="true"]):not([data-value="${TELL}"])`) ?? list.querySelector('[cmdk-item]:not([aria-disabled="true"])');
-    const value = first?.getAttribute("data-value");
-    if (value) setSelected(value);
-  }, [results, search]);
+    const pick = () => {
+      const list = listRef.current;
+      const current = list?.querySelector('[cmdk-item][data-selected="true"]');
+      if (!list || (!changed && current && current.getAttribute("data-value") !== TELL)) return Boolean(list);
+      const first = list.querySelector(`[cmdk-item]:not([aria-disabled="true"]):not([data-value="${TELL}"])`) ?? list.querySelector('[cmdk-item]:not([aria-disabled="true"])');
+      const value = first?.getAttribute("data-value");
+      if (value) setSelected(value);
+      return true;
+    };
+    if (pick() || !changed) return;
+    const frame = window.requestAnimationFrame(() => void pick());
+    return () => window.cancelAnimationFrame(frame);
+  }, [results, search, openedFor]);
   useEffect(() => {
     const onControls = (e: Event) => setQuestControls((n) => Math.max(0, n + ((e as CustomEvent<boolean>).detail ? 1 : -1)));
     window.addEventListener("world:quest-controls", onControls);
@@ -364,6 +385,7 @@ export function DesktopCommandPalette({
     else previousFocus.current?.focus();
   }, [open]);
   const [themeMode, setThemeMode] = useThemeMode();
+  const [darkPalette, setDarkPalette] = useDarkPalette();
   const [sounds, setSounds] = useSoundPrefs();
   const [showChatThinking, setShowChatThinking] = useChatThinkingPref();
   const everyone = useEveryone();
@@ -498,6 +520,7 @@ export function DesktopCommandPalette({
     { id: "theme-dark", label: "Use dark theme", hint: "", icon: Moon, available: themeMode !== "dark", run: () => setThemeMode("dark"), group: "Preferences", keywords: "appearance night mode" },
     { id: "theme-light", label: "Use light theme", hint: "", icon: Sun, available: themeMode !== "light", run: () => setThemeMode("light"), group: "Preferences", keywords: "appearance day mode" },
     { id: "theme-system", label: "Match the system theme", hint: "", icon: Monitor, available: themeMode !== "system", run: () => setThemeMode("system"), group: "Preferences", keywords: "appearance automatic mode" },
+    ...DARK_PALETTES.map((palette): PaletteAction => ({ id: `dark-palette-${palette.value}`, label: `Use ${palette.label} dark palette`, hint: "", icon: CircleHalf, available: darkPalette !== palette.value, run: () => setDarkPalette(palette.value), group: "Preferences", keywords: `appearance dark theme colours colors ${palette.label}` })),
     { id: "chat-thinking-toggle", label: showChatThinking ? "Hide thinking in chat" : "Show thinking in chat", hint: "", icon: Lightbulb, available: true, run: () => setShowChatThinking(!showChatThinking), group: "Preferences", keywords: "reasoning thoughts chain of thought chat appearance" },
     { id: "sounds-toggle", label: sounds.on ? "Turn sound effects off" : "Turn sound effects on", hint: "", icon: sounds.on ? SpeakerSlash : SpeakerHigh, available: true, run: () => setSounds({ ...sounds, on: !sounds.on }), group: "Preferences", keywords: "mute audio volume" },
     { id: "voice-replies-toggle", label: voiceReplies ? "Turn spoken replies off" : "Turn spoken replies on", hint: "", icon: Microphone, available: canWrite && Boolean(onToggleVoice), run: () => onToggleVoice?.(), group: "Preferences", keywords: "voice speak speech dictate tts read aloud" },
@@ -515,7 +538,7 @@ export function DesktopCommandPalette({
     { id: "check-updates", label: "Check for updates", hint: "", icon: ArrowsClockwise, available: isDesktopApp(), run: () => void desktopApi.checkForUpdates().catch(() => {}), group: "Help", keywords: "update upgrade version new release" },
     { id: "changelog", label: "What's new", hint: "", icon: MeaningIcon.whatsNew, available: true, run: openChangelog, group: "Help", keywords: "changelog updates release notes" },
     { id: "shortcuts", label: "Keyboard shortcuts", hint: "?", icon: Keyboard, available: true, run: onOpenShortcuts, group: "Help", keywords: "keys hotkeys" },
-    { id: "docs", label: "Read the docs", hint: "", icon: BookOpenText, available: true, run: openTab("/docs"), group: "Help", keywords: "help guide documentation manual" },
+    { id: "docs", label: "Read the docs", hint: "", icon: BookOpenText, available: !SOLO, run: openTab("/docs"), group: "Help", keywords: "help guide documentation manual" },
     ...terminalActions,
   ];
   for (const agent of browserAgents) {
@@ -533,7 +556,10 @@ export function DesktopCommandPalette({
     if (value) rememberRecent(value);
     run(request);
   });
-  const tellTarget = canWrite && mainAgent ? mainAgent : null;
+  const scope = scoped && context ? context : null;
+  const scopeAgent = scope?.kind === "agent" ? agents.find((a) => a.id === scope.id) ?? null : null;
+  const tellTarget = canWrite ? scopeAgent ?? mainAgent ?? null : null;
+  const tellAbout = scope && scope.kind !== "agent" ? scope : null;
   const tellText = search.trim();
   const [sending, setSending] = useState(false);
   const [tellError, setTellError] = useState<string | null>(null);
@@ -544,7 +570,7 @@ export function DesktopCommandPalette({
     setSending(true);
     setTellError(null);
     try {
-      await worldApi.send(tellTarget.id, tellText);
+      await worldApi.send(tellTarget.id, tellAbout ? `${tellText}\n\n${tellAbout.kind}:${tellAbout.id}` : tellText);
       if (request.current()) select(() => onOpenAgent(tellTarget.id, request), undefined, request);
     } catch {
       if (request.current()) setTellError(`Could not send that to ${tellTarget.name}. Try again.`);
@@ -704,6 +730,11 @@ export function DesktopCommandPalette({
       value={selected}
       onValueChange={setSelected}
       onKeyDown={(e) => {
+        if (e.key === "Backspace" && scope && !search && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          setScoped(false);
+          return;
+        }
         if (e.key !== "Enter" || !tellTarget || !tellText || e.nativeEvent.isComposing) return;
         if (e.metaKey || e.ctrlKey) {
           e.preventDefault();
@@ -714,9 +745,21 @@ export function DesktopCommandPalette({
       contentClassName={cn("fixed inset-x-0 top-[12vh] z-81 mx-auto w-[calc(100%-1.5rem)] max-w-xl md:data-[state=open]:animate-w-fade-quick motion-reduce:animate-none! overflow-hidden rounded-xl border-[3px] border-w-ink bg-w-paper text-w-text shadow-[0_6px_0_rgb(var(--w-ink))] motion-reduce:animate-none", SHEET_ON_PHONE, "max-md:h-[calc(100svh-3rem)]")}
     >
         <DragHandle onClose={() => onOpenChange(false)} panel="[cmdk-dialog]" className="-mb-1" />
-        <div className="flex items-center gap-2 border-b-2 border-dashed border-w-line2 px-3">
+        {scope && (
+          <div className="flex min-w-0 items-center gap-2 px-3 pt-2.5 motion-safe:animate-w-fade-quick">
+            <span className={cn(PILL_NEUTRAL, "min-w-0 max-w-full gap-1.5 py-1 pl-2 pr-1 text-w-xs")}>
+              <span className="shrink-0 text-w-muted">{CONTEXT_LABEL[scope.kind]}</span>
+              <span aria-hidden className="shrink-0 text-w-faint">·</span>
+              <span className="min-w-0 truncate text-w-strong">{scope.title}</span>
+              <button type="button" onClick={() => { setScoped(false); inputRef.current?.focus(); }} aria-label={`Search everything instead of this ${CONTEXT_NOUN[scope.kind]}`} title="Remove (Backspace)" className="grid size-5 shrink-0 place-items-center rounded-sm text-w-muted transition-colors duration-100 hover:bg-w-sand hover:text-w-strong">
+                <X size={11} weight="bold" />
+              </button>
+            </span>
+          </div>
+        )}
+        <div className="flex items-center gap-2 border-b border-w-line px-3">
           <MagnifyingGlass size={18} weight="bold" className="text-w-muted" />
-          <Command.Input ref={inputRef} autoFocus value={search} onValueChange={setSearch} placeholder={tellTarget ? `Search everything, or type a message for ${tellTarget.name}` : "Search everything in Loka"} className="h-12 min-w-0 flex-1 bg-transparent text-w-md outline-hidden placeholder:text-w-faint" />
+          <Command.Input ref={inputRef} autoFocus value={search} onValueChange={setSearch} placeholder={tellTarget ? (tellAbout ? `Ask ${tellTarget.name} about this ${CONTEXT_NOUN[tellAbout.kind]}, or search` : `Search everything, or type a message for ${tellTarget.name}`) : "Search everything in Loka"} className="h-12 min-w-0 flex-1 bg-transparent text-w-md outline-hidden placeholder:text-w-faint" />
           <button type="button" onClick={() => onOpenChange(false)} aria-label="Close command palette" className={cn(CHUNKY, "bg-w-card p-1 hover:bg-w-sand")}>
             <X size={14} weight="bold" />
           </button>
@@ -1114,7 +1157,7 @@ export function DesktopCommandPalette({
                 <PaperPlaneRight size={16} weight="bold" className="mt-0.5 shrink-0 text-w-link" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">
-                    <span className="font-medium text-w-strong">Tell {tellTarget.name}:</span> {tellText}
+                    <span className="font-medium text-w-strong">{tellAbout ? `Ask ${tellTarget.name} about this ${CONTEXT_NOUN[tellAbout.kind]}:` : `Tell ${tellTarget.name}:`}</span> {tellText}
                   </span>
                   {tellError ? <span className="block text-w-xs text-w-alert">{tellError}</span> : <span className="block text-w-xs text-w-muted">{sending ? <Shimmer>Sending</Shimmer> : "Sends this as a message and opens the chat"}</span>}
                 </span>
@@ -1125,6 +1168,42 @@ export function DesktopCommandPalette({
             </>
           ) : (
             <>
+          {scope && (
+            <Command.Group heading={`This ${CONTEXT_NOUN[scope.kind]}`} className={GROUP}>
+              {tellTarget && scope.kind !== "agent" && (
+                <Command.Item value="context:ask" onSelect={() => inputRef.current?.focus()} className={ITEM}>
+                  <PaperPlaneRight size={17} weight="bold" className="text-w-link" />
+                  <span className="min-w-0 flex-1 truncate">{`Ask ${tellTarget.name} about this ${CONTEXT_NOUN[scope.kind]}`}</span>
+                  <span className={cn("text-w-xs text-w-muted", COARSE_HIDE)}>Type above</span>
+                </Command.Item>
+              )}
+              {scope.kind === "agent" && scopeAgent && (
+                <Command.Item value="context:work" onSelect={() => select((request) => onOpenAgent(scopeAgent.id, request, "work"))} className={ITEM}>
+                  <ListChecks size={17} weight="bold" className="text-w-link" />
+                  <span className="min-w-0 flex-1 truncate">Open {scopeAgent.name}&apos;s work</span>
+                </Command.Item>
+              )}
+              {scope.kind === "report" && (
+                <Command.Item value="context:link" onSelect={() => void copyLink(`${window.location.origin}/world?report=${encodeURIComponent(scope.id)}`)} className={ITEM}>
+                  <ShareNetwork size={17} weight="bold" className="text-w-link" />
+                  <span className="min-w-0 flex-1 truncate">{linkCopied ? "Link copied" : "Copy link to this page"}</span>
+                </Command.Item>
+              )}
+              {tabActions?.canSplitTab && (
+                <Command.Item value="context:split" onSelect={() => select(() => tabActions.splitTab("right"))} className={ITEM}>
+                  <SquareSplitHorizontal size={17} weight="bold" className="text-w-link" />
+                  <span className="min-w-0 flex-1 truncate">Open beside</span>
+                </Command.Item>
+              )}
+              {tabActions?.canCloseTab && (
+                <Command.Item value="context:close" onSelect={() => select(() => tabActions.closeTab())} className={ITEM}>
+                  <X size={17} weight="bold" className="text-w-link" />
+                  <span className="min-w-0 flex-1 truncate">Close this tab</span>
+                  <Keys keys={hintKeys(tabHint("closeTab"))} size="sm" className={COARSE_HIDE} />
+                </Command.Item>
+              )}
+            </Command.Group>
+          )}
           {recentItems.length > 0 && (
             <Command.Group heading="Recent" className={GROUP}>
               {recentItems.map((item) => (item.kind === "agent" ? agentItem(item.agent) : actionItem(item.action)))}

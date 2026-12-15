@@ -1,5 +1,6 @@
 "use client";
 
+import Glide from "./glide";
 import { createContext, useState, type ReactNode } from "react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Check, Copy, FolderOpen, MagnifyingGlass } from "@phosphor-icons/react";
@@ -142,9 +143,10 @@ export function PathLink({ agent, target, children }: { agent: WorldAgent; targe
           align="start"
           sideOffset={6}
           collisionPadding={12}
-          className={cn(MENU, "w-72")}
+          className={cn(MENU, "relative w-72")}
           onClick={(e) => e.stopPropagation()}
         >
+          <Glide hover="button:not(:disabled)" className="rounded-md bg-w-sand" />
           <p className="truncate px-2.5 pb-1.5 pt-1 font-mono text-w-2xs text-w-muted" title={target.path}>
             {target.path}
             {target.line ? `:${target.line}` : ""}

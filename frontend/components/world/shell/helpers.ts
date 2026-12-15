@@ -10,7 +10,7 @@ import type { MixSlot } from "@/lib/quest-board";
 import { cleanVariants } from "@/lib/quest-room-api";
 import type { AgentMessage, QuestOptions, WorldAgent, WorldEvent } from "@/lib/world";
 import { dedupeAgentJobs } from "@/lib/world-jobs";
-import { SHELL_TOP, STAGE_BOTTOM, STAGE_LEFT } from "../app-rail";
+import { SHELL_TOP, STAGE_BOTTOM, STAGE_LEFT, STAGE_TOP } from "../app-rail";
 import type { Me } from "../hud";
 import type { SoundKind } from "../sounds";
 import { NO_KEEP_VIEWS, REPORT_WORTHY_CHARS, STEP_ICONS, TAB_POP_EASE, TAB_POP_MS } from "./types";
@@ -154,7 +154,7 @@ export function describe(e: WorldEvent, names: Map<string, string>): string | nu
 }
 
 export function stageInset(bare: boolean, rail = true): CSSProperties {
-  const top = bare ? "0rem" : SHELL_TOP;
+  const top = bare ? "0rem" : rail ? STAGE_TOP : SHELL_TOP;
   const left = bare || !rail ? "0rem" : STAGE_LEFT;
   const bottom = bare || !rail ? "0rem" : STAGE_BOTTOM;
   return { top, left, bottom };

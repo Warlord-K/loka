@@ -137,7 +137,8 @@ fn paths_with_home(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: Op
     let mcp_hub_sock = crate::mcp_hub::get().map(|hub| hub.socket().to_path_buf());
     readable.extend(mcp_hub_sock.iter().cloned());
     readable.extend(gates.readable.iter().cloned());
-    readable.extend(std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty()).map(PathBuf::from));
+    let ssh_auth_sock = std::env::var_os("SSH_AUTH_SOCK").filter(|v| !v.is_empty()).map(PathBuf::from);
+    readable.extend(ssh_auth_sock.iter().cloned());
     let mut temp_grants: Vec<PathBuf> = run_temp.map(crate::cli::both_spellings).unwrap_or_default();
     if !spec.read_only {
         temp_grants.extend(crate::cli::own_temp_dirs(&spec.working_dir));
@@ -164,7 +165,7 @@ fn paths_with_home(spec: &Spec, granted: &BTreeMap<String, String>, run_temp: Op
             && !gate_readonly.iter().any(|g| w.starts_with(g))
             && !approved_read_files.iter().any(|f| f.starts_with(w) || w.starts_with(f))
     });
-    let sockets = dedup(temp_grants.iter().chain(&gates.sockets).chain(mcp_hub_sock.iter()).map(|p| resolve(p)).collect());
+    let sockets = dedup(temp_grants.iter().chain(&gates.sockets).chain(mcp_hub_sock.iter()).chain(ssh_auth_sock.iter()).map(|p| resolve(p)).collect());
     Paths {
         hidden,
         pinned_hidden,

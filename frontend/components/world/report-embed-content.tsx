@@ -1,7 +1,7 @@
 import { ArrowUpRight, FileText } from "@phosphor-icons/react";
 
 export const EMBED_CARD_BASE_CLASS =
-  "group/embed my-1 flex w-full max-w-[min(100%,32rem)] flex-col gap-1 rounded-xl border-[1.5px] border-w-line2 bg-w-card/95 px-3.5 py-2.5 text-left no-underline shadow-[0_2px_0_rgb(var(--w-line2)/0.85)]";
+  "group/embed my-1 flex w-full max-w-[min(100%,32rem)] flex-col gap-1 rounded-lg border border-w-line2 bg-w-card/95 px-3.5 py-2.5 text-left no-underline shadow-[0_1px_0_rgb(var(--w-line2)/0.75)]";
 export const EMBED_CARD_CLASS = `${EMBED_CARD_BASE_CLASS} transition-[border-color,background-color,box-shadow,transform,translate] duration-150 ease-w-out hover:border-w-ink/60 hover:bg-w-card hover:shadow-[0_2px_0_rgb(var(--w-ink)/0.25)] active:translate-y-px active:shadow-none motion-reduce:transition-colors motion-reduce:translate-none`;
 export const EMBED_ARROW_CLASS =
   "shrink-0 text-w-faint transition-[transform,translate,color] duration-200 ease-w-out group-hover/embed:translate-x-0.5 group-hover/embed:-translate-y-0.5 group-hover/embed:text-w-strong motion-reduce:transition-colors motion-reduce:translate-none";
@@ -50,11 +50,11 @@ export function ReportEmbedContent({
     </>
   );
 
-  if (!onOpen) return <div className={EMBED_CARD_BASE_CLASS}>{content}</div>;
+  if (!onOpen) return <div className={`${EMBED_CARD_BASE_CLASS} bg-w-paper/95!`}>{content}</div>;
   return (
     <button
       type="button"
-      className={EMBED_CARD_CLASS}
+      className={`${EMBED_CARD_CLASS} bg-w-paper/95!`}
       onClick={(event) => {
         event.stopPropagation();
         onOpen();

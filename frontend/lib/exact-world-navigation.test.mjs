@@ -349,10 +349,10 @@ test("room message links and search hits share the guarded quest opener", () => 
 test("quest start cards open their room before decisions load", () => {
   const card = readFileSync(new URL("../components/world/chat-kit.tsx", import.meta.url), "utf8");
   const taskGuard = card.indexOf("const taskId = typeof meta.task_id");
-  const roomAction = card.indexOf("Open task room", taskGuard);
+  const roomAction = card.indexOf("Open task room: ", taskGuard);
   const summary = card.indexOf("<QuestDecisionSummary", taskGuard);
-  assert.ok(taskGuard > 0 && summary > taskGuard && roomAction > summary);
-  assert.match(card, /taskId \? "Work started\. Open the task room to follow the swarm\."/);
+  assert.ok(taskGuard > 0 && roomAction > taskGuard && summary > roomAction);
+  assert.match(card, /const openTask = \(\) => window\.dispatchEvent/);
   assert.match(card, /world:open-quest[\s\S]+detail: \{ taskId, agentId: null \}/);
   const decisionSummary = card.slice(card.indexOf("function QuestDecisionSummary"), card.indexOf("export function QuestCard"));
   assert.doesNotMatch(decisionSummary, /onClick=/);

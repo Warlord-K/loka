@@ -91,7 +91,7 @@ export function ScopeToggle({ others, className, labelClassName }: { others: num
           {...ENTER}
           role="group"
           aria-label="Whose things to show"
-          className={cn("inline-flex h-8 shrink-0 origin-right items-center rounded-lg border-2 border-w-line2 bg-w-card p-0.5 pointer-coarse:h-10", className)}
+          className={cn("inline-flex h-8 shrink-0 origin-right items-center rounded-lg border-2 border-w-line2 bg-w-card p-0.5 touch:h-10", className)}
         >
           <button type="button" aria-pressed={!all} onClick={() => choose(false)} title="Show only yours" className={segment(!all)}>
             {!all && pill}

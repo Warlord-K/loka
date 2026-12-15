@@ -127,7 +127,7 @@ function ShortcutRow({ id, label, bindings }: { id: ShortcutId; label: string; b
           {recording ? <span className="px-1 text-w-xs font-semibold text-w-link">Press keys</span> : <Keys keys={comboKeys(bindings[id], mac)} />}
         </button>
         {custom && !recording && (
-          <button type="button" onClick={() => saveBindings({ ...bindings, [id]: action.combo })} aria-label={`Reset ${label.toLowerCase()} to ${comboKeys(action.combo, mac).join(" ")}`} title={`Reset to ${comboKeys(action.combo, mac).join(" ")}`} className={cn(BTN_SECONDARY_SM, "w-8 px-0")}>
+          <button type="button" onClick={() => saveBindings({ ...bindings, [id]: action.combo })} aria-label={`Reset ${label.toLowerCase()} to ${comboKeys(action.combo, mac).join(" ")}`} title={`Reset to ${comboKeys(action.combo, mac).join(" ")}`} className={cn(BTN_SECONDARY_SM, "w-8 px-0!")}>
             <ArrowCounterClockwise size={13} weight="bold" />
           </button>
         )}
@@ -161,7 +161,7 @@ function KeyRows({ rows }: { rows: [string | string[], string][] }) {
       {rows.map(([k, v]) => (
         <div key={v} className="contents">
           <dt>
-            <Keys keys={Array.isArray(k) ? k : [k]} />
+            <Keys keys={Array.isArray(k) ? k : [k]} className="shrink-0" />
           </dt>
           <dd className="text-w-text2">{v}</dd>
         </div>
@@ -201,7 +201,7 @@ function GroupCard({ title, rows }: { title: string; rows: [string | string[], s
         {rows.map(([k, v]) => (
           <div key={v} className="flex items-center gap-4 px-4 py-2.5">
             <span className="min-w-0 flex-1 text-w-sm text-w-text">{v}</span>
-            <Keys keys={Array.isArray(k) ? k : [k]} />
+            <Keys keys={Array.isArray(k) ? k : [k]} className="shrink-0" />
           </div>
         ))}
       </div>
@@ -210,13 +210,20 @@ function GroupCard({ title, rows }: { title: string; rows: [string | string[], s
 }
 
 export function ShortcutGroups() {
+  const [everywhere, town, openView] = GROUPS;
   return (
-    <div className="grid items-start gap-6 @4xl:grid-cols-2">
-      <TabShortcuts />
-      {GROUPS.map((g) => (
-        <GroupCard key={g.title} title={g.title} rows={SHORTCUTS.slice(g.from, g.to)} />
-      ))}
-      <GroupCard title="In the terminal" rows={[...terminalShortcutRows(keyProfile(isDesktopApp())), ["Esc", "Close the terminal window (asks while shells run)"]]} />
+    <div className="@container">
+      <div className="grid items-start gap-6 @3xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-6">
+          <TabShortcuts />
+          <GroupCard title={openView.title} rows={SHORTCUTS.slice(openView.from, openView.to)} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-6">
+          <GroupCard title={everywhere.title} rows={SHORTCUTS.slice(everywhere.from, everywhere.to)} />
+          <GroupCard title={town.title} rows={SHORTCUTS.slice(town.from, town.to)} />
+          <GroupCard title="In the terminal" rows={[...terminalShortcutRows(keyProfile(isDesktopApp())), ["Esc", "Close the terminal window (asks while shells run)"]]} />
+        </div>
+      </div>
     </div>
   );
 }

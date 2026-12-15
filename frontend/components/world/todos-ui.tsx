@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { useNow } from "@/lib/clock";
 import { ProposalPanel, ProposalStrip } from "./todo-actions";
 import { matchesQuery, worldApi, type Todo, type WorldAgent } from "@/lib/world";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ITEM_CARD, MODAL, PILL_INFO, BTN_DANGER_GHOST, BTN_SECONDARY, PIXEL, FOCUS } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, ITEM_CARD, MODAL, PILL_INFO, BTN_DANGER_GHOST, BTN_SECONDARY, PIXEL, FOCUS, INPUT } from "./styles";
 import { BoardColumn } from "./board-kit";
 import { StatusIcon } from "./quest-ui";
 import { MOVE_FAILED, moveFailureNote, placeOpenTodo } from "@/lib/todo-board";
@@ -239,7 +239,7 @@ function TodoCard({
       }}
       className={cn(
         ITEM_CARD,
-        "group relative flex cursor-pointer select-none items-start gap-3 px-3.5 py-3 text-w-base outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal",
+        "group relative flex cursor-pointer select-none items-start gap-2.5 px-3 py-2.5 text-w-sm outline-hidden focus-visible:ring-2 focus-visible:ring-w-teal",
         dragging && !overlay && "opacity-40",
         overlay && "cursor-grabbing border-w-ink shadow-[0_8px_20px_-6px_rgb(var(--w-ink)/0.38)] ring-2 ring-w-teal/60",
         (pending || closed) && "opacity-65",
@@ -247,7 +247,7 @@ function TodoCard({
       )}
     >
       {closed ? (
-        <CheckSquare size={19} weight="fill" className={cn("mt-px shrink-0", todo.status === "done" ? "text-w-ok" : "text-w-faint")} />
+        <CheckSquare size={17} weight="fill" className={cn("mt-px shrink-0", todo.status === "done" ? "text-w-ok" : "text-w-faint")} />
       ) : (
         <button
           type="button"
@@ -258,11 +258,11 @@ function TodoCard({
           aria-label={pending ? `Undo ${todo.text}` : `Done: ${todo.text}`}
           className="mt-px shrink-0 rounded transition-colors"
         >
-          {pending ? <CheckSquare size={19} weight="fill" className="text-w-ok" /> : <Square size={19} weight="regular" className="text-w-muted hover:text-w-ok" />}
+          {pending ? <CheckSquare size={17} weight="fill" className="text-w-ok" /> : <Square size={17} weight="regular" className="text-w-muted hover:text-w-ok" />}
         </button>
       )}
       <span className="min-w-0 flex-1">
-        <span className={cn("line-clamp-4 wrap-break-word font-medium leading-snug text-w-strong", (pending || closed) && "font-normal text-w-muted line-through")}>{todo.text}</span>
+        <span title={todo.text} data-tip-full className={cn("line-clamp-2 wrap-break-word font-medium leading-snug text-w-strong", (pending || closed) && "font-normal text-w-muted line-through")}>{todo.text}</span>
         <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-muted">
           <button
             type="button"
@@ -438,7 +438,7 @@ function TodoDetail({
     onClose();
   };
   const field = (Glyph: Icon, label: string, value: React.ReactNode) => (
-    <div className="grid min-h-9 grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-2">
+    <div className="grid min-h-9 grid-cols-[7rem_minmax(0,1fr)] items-center gap-2">
       <span className="flex items-center gap-1.5 text-w-xs font-medium text-w-muted">
         <Glyph size={14} weight="duotone" className="shrink-0" />
         {label}
@@ -457,9 +457,9 @@ function TodoDetail({
         tabIndex={-1}
         role="dialog"
         aria-label="To-do"
-        className={cn(MODAL, "flex max-h-[min(88dvh,42rem)] max-w-160 flex-col overflow-hidden p-0 outline-hidden @container")}
+        className={cn(MODAL, "flex max-h-[min(88dvh,46rem)] max-w-3xl flex-col overflow-hidden p-0 outline-hidden @container")}
       >
-        <div className="flex h-14 shrink-0 items-center gap-2 border-b-2 border-dashed border-w-line2 px-3 sm:px-4">
+        <div className="flex h-12 shrink-0 items-center gap-1 border-b border-w-line pl-4 pr-2">
           <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-w-sm">
             <span className="flex items-center gap-1.5 text-w-muted">
               <Notepad size={16} weight="duotone" />
@@ -478,10 +478,10 @@ function TodoDetail({
               close();
               sendQuote(MAIN_TARGET, { text: (text.trim() || todo.text).slice(0, 2000), label: "To-do", source: `todo:${todo.id}` });
             }}
-            className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-w-sm font-medium text-w-muted transition-colors duration-150 ease-w-press hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}
+            className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-w-sm font-medium text-w-muted transition-colors duration-150 ease-w-press hover:bg-w-sand hover:text-w-strong", FOCUS, "focus-visible:ring-offset-0")}
           >
-            <Quotes size={16} weight="bold" />
-            Ask about it
+            <Quotes size={15} weight="bold" />
+            <span className="sr-only @md:not-sr-only">Ask about it</span>
           </button>
           <button
             type="button"
@@ -511,13 +511,13 @@ function TodoDetail({
               <ArrowsOut size={16} weight="bold" />
             </button>
           )}
-          <span aria-hidden className="h-6 w-0.5 rounded-full bg-w-line" />
+          <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />
           <button type="button" onClick={close} aria-label="Close" title="Close (Esc)" className={GHOST_ICON_BTN}>
-            <X size={18} weight="bold" />
+            <X size={16} weight="bold" />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="px-5 pb-5 pt-4 @xl:px-6">
+          <div className="px-5 pb-6 pt-5 @xl:px-7">
             {todo.source?.suggested && <span className={cn(PILL_INFO, "mb-1")}>Suggested</span>}
             <textarea
               value={text}
@@ -531,9 +531,9 @@ function TodoDetail({
               }}
               aria-label="To-do text"
               rows={Math.min(8, Math.max(1, Math.ceil(text.length / 64)))}
-              className="-mx-2 w-[calc(100%+1rem)] resize-none rounded-lg bg-transparent px-2 py-1 text-w-lg font-semibold leading-snug text-w-strong outline-hidden transition-colors hover:bg-w-sand/50 focus:bg-w-sand/60"
+              className="-mx-2 w-[calc(100%+1rem)] resize-none rounded-lg bg-transparent px-2 py-1 text-w-xl font-semibold leading-snug text-w-strong outline-hidden transition-colors hover:bg-w-sand/50 focus:bg-w-sand/60"
             />
-            <div className="mt-3 grid gap-x-6 gap-y-0.5 rounded-xl border-2 border-w-line bg-w-card/60 px-3 py-2 @lg:grid-cols-2">
+            <div className="mt-4 grid gap-x-8 gap-y-1 border-t border-w-line pt-4 @lg:grid-cols-2">
               {field(CircleHalf, "Status", (
                 <WSelect
                   size="sm"
@@ -601,7 +601,7 @@ function TodoDetail({
                           fromMinutes(minutes);
                         }}
                       >
-                        <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="In 45m, 2h, 1h30m" aria-label="Custom timer length" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-hidden transition-colors focus:border-w-ink" />
+                        <input value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="In 45m, 2h, 1h30m" aria-label="Custom timer length" className={cn(INPUT, "h-8 text-w-xs")} />
                         <button type="submit" className={BTN_SECONDARY_SM}>Set</button>
                       </form>
                       <form
@@ -616,7 +616,7 @@ function TodoDetail({
                           setTimer(when);
                         }}
                       >
-                        <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} aria-label="Timer date and time" className="h-8 min-w-0 flex-1 rounded-lg border-2 border-w-line bg-w-field px-2.5 text-w-xs outline-hidden transition-colors focus:border-w-ink" />
+                        <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} aria-label="Timer date and time" className={cn(INPUT, "h-8 text-w-xs")} />
                         <button type="submit" className={BTN_SECONDARY_SM}>Set</button>
                       </form>
                       {timerError && <p className="text-w-xs text-w-danger">{timerError}</p>}
@@ -642,7 +642,7 @@ function TodoDetail({
                 </a>
               )) : null}
             </div>
-            {RICH.test(text) && <div className="mt-4">
+            {RICH.test(text) && <div className="mt-5 border-t border-w-line pt-4">
               <p className="mb-1.5 text-w-xs font-semibold text-w-muted">Preview and links</p>
               <div role="region" aria-label="To-do preview and links">
                 <RichText
@@ -1027,7 +1027,6 @@ export function TodoBoard({ active = true, agents, filter = "", focus, onNavigat
             <DroppableTodoColumn
               key={col.id}
               column={col.id}
-              fill
               label={col.label}
               count={items.length}
               icon={columnMark(col.id)}
