@@ -92,6 +92,46 @@ export function SidebarEdgeToggle({
   );
 }
 
+export function ModalHeader({
+  section,
+  icon: SectionIcon,
+  title,
+  actions,
+  onClose,
+}: {
+  section: React.ReactNode;
+  icon?: Icon;
+  title?: React.ReactNode;
+  actions?: React.ReactNode;
+  onClose?: () => void;
+}) {
+  return (
+    <div className="flex h-12 shrink-0 items-center gap-1 border-b border-w-line pl-4 pr-2">
+      <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-2 text-w-sm">
+        <span className={cn("flex shrink-0 items-center gap-1.5", title ? "text-w-muted" : "font-semibold text-w-strong")}>
+          {SectionIcon && <SectionIcon size={16} weight="duotone" />}
+          {section}
+        </span>
+        {title && (
+          <>
+            <CaretRight size={12} weight="bold" aria-hidden className="shrink-0 text-w-faint" />
+            <span className="min-w-0 truncate font-semibold text-w-strong">{title}</span>
+          </>
+        )}
+      </nav>
+      {actions}
+      {onClose && (
+        <>
+          {actions && <span aria-hidden className="mx-1 h-5 w-px bg-w-line" />}
+          <button type="button" onClick={onClose} aria-label="Close" title="Close (Esc)" className={GHOST_ICON_BTN}>
+            <X size={16} weight="bold" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function WindowHeader({
   title,
   subtitle,

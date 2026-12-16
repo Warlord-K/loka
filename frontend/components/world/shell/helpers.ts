@@ -236,14 +236,7 @@ export function mergeLatestMessages(cur: AgentMessage[], fresh: AgentMessage[], 
 }
 
 
-export function subscribeDocumentVisibility(notify: () => void) {
-  document.addEventListener("visibilitychange", notify);
-  return () => document.removeEventListener("visibilitychange", notify);
-}
-
-export function documentIsVisible(): boolean {
-  return document.visibilityState === "visible";
-}
+export { isAppVisible as documentIsVisible, subscribeAppVisibility as subscribeDocumentVisibility } from "@/lib/app-visibility";
 
 export function documentVisibleOnServer(): boolean {
   return true;

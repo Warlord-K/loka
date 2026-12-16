@@ -306,16 +306,18 @@ impl Server {
             tool("setup_status", "Check which Loka features the person you work for can use right now (devices, terminal, remote workshop, browser for agents, Slack, live voice, keys, phone notifications, OpenCode) and the concrete next step for each one that needs setup. Call it before saying a feature is broken. When they ask for something that is not ready, or a quest was blocked by one, do not send them to settings: say in one line what it unlocks and put setup:<key> alone on its own line (the result names each key). They get a card that turns it on, runs the install on the right Mac, or opens the exact page.", json!({}), &[]),
             tool("environment_keys", "List environment key names available to you. Values are never returned. The person you work for manages keys and grants in Settings > Keys.", json!({}), &[]),
             tool("kit", "List installed MCP servers and skills, and which of your owner's agents have each one equipped (global ones reach everyone).", json!({}), &[]),
-            tool("search_catalog", "Search Loka's curated Tools and skills catalog by outcome, need, tool name or category (typo-tolerant). Returns matching MCP servers and skills with live installed status and missing key hints. Put catalog:<slug> alone on a line in your reply to show your person a 1-click install card.", json!({
-                "query": s("What you need, e.g. track issues, error logs, design files, calendar, database, security"),
+            tool("search_catalog", "Search Loka's Marketplace: both official tools/skills and approved community skills, agents, and teams (typo-tolerant). Returns live installed status and safety tiers. Put catalog:<slug> or kit:<token> alone on a line in your reply for a 1-click install or preview card.", json!({
+                "query": s("What you need, e.g. track issues, error logs, design files, code review, security"),
                 "category": { "type": "string", "enum": ["engineering", "productivity", "communication", "data", "design", "research", "automation"], "description": "Optional category filter" },
-                "kind": { "type": "string", "enum": ["mcp_server", "skill"], "description": "Optional kind filter" }
+                "kind": { "type": "string", "enum": ["all", "mcp_server", "skill", "agent", "team"], "description": "Optional kind filter" },
+                "source": { "type": "string", "enum": ["all", "official", "community"], "description": "Optional source filter" }
             }), &[]),
-            tool("list_kits", "List your owner's published shareable agent and team kits, with title, kind, version, install count, active or revoked status, and share link.", json!({}), &[]),
-            tool("publish_kit", "Publish one of your owner's agents or teams as a shareable kit with a 1-click preview and install link. Snapshots only persona, rules, skills, masked MCP servers, schedules, watches and team shape (never messages, notes, memories, reports, todos, tasks, budgets or secrets). Refuses to publish if any literal secret is found.", json!({
-                "kind": { "type": "string", "enum": ["agent", "team"], "description": "agent (default) or team" },
+            tool("list_kits", "List your owner's published shareable skill, agent, and team kits, with title, kind, version, marketplace status, install count, and share link.", json!({}), &[]),
+            tool("publish_kit", "Publish a skill, agent, or team as a shareable kit with a 1-click preview and install link. Snapshots only persona, rules, skills, masked MCP servers, schedules, watches and team shape (never messages, notes, memories, reports, todos, tasks, budgets or secrets). Refuses to publish if any literal secret is found.", json!({
+                "kind": { "type": "string", "enum": ["agent", "team", "skill"], "description": "agent (default), team, or skill" },
                 "agent": s("Agent name or slug for an agent kit, optional, defaults to you"),
                 "team": s("Team name, slug or id for a team kit"),
+                "skill": s("Skill name, slug or id for a standalone skill kit"),
                 "title": s("Optional public kit title"),
                 "summary": s("Optional short description shown on the preview page"),
                 "expires_in_days": { "type": "integer", "description": "Optional expiry in days (1 to 365)" }
@@ -381,7 +383,7 @@ impl Server {
             }), &["agent", "device"]));
         }
         if self.can(powers::INSTALL) {
-            tools.push(tool("install_skill", "Install a skill (a markdown playbook) and give it to an agent, or to everyone with global. Pass a GitHub/raw URL to a SKILL.md, the markdown body, or the name of a built-in skill. Built-in: suggest-quests (finds worthwhile work and files it as To do suggestions the person approves), repo-team (builds a team for a GitHub repo from its top contributors and reviewers), goal-kit (finds well-regarded skills and MCP servers for a goal).", json!({
+            tools.push(tool("install_skill", "Install a skill (a markdown playbook) and give it to an agent, or to everyone with global. Pass a GitHub/raw URL to a SKILL.md, the markdown body, or the name of a built-in skill. Built-in: suggest-quests (finds worthwhile work and files it as To do suggestions the person approves), repo-team (builds a team for a GitHub repo from its top contributors and reviewers), goal-kit (finds well-regarded skills and MCP servers for a goal), eval-hillclimb (builds binary evals and hillclimbs prompts, skills, agents, or model cost and latency with overfit guards).", json!({
                 "agent": s("Agent name or slug, optional"),
                 "builtin": s("Built-in skill name, e.g. suggest-quests"),
                 "url": s("GitHub or raw URL of a SKILL.md, or a GitHub folder containing one"),

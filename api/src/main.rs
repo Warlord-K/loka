@@ -563,6 +563,8 @@ async fn main() -> anyhow::Result<()> {
         .merge(mcp_api)
         .route("/api/pages/{token}", get(routes::pages::link))
         .route("/api/kits/{token}", get(routes::kits::public_preview))
+        .route("/api/world/marketplace", get(routes::marketplace::list_public))
+        .route("/api/world/marketplace/{id}", get(routes::marketplace::get_public))
         .route("/api/page-frame/link/{token}", get(routes::pages::link_frame))
         .route("/api/page-kit.css", get(routes::pages::kit))
         .route("/api/terminal/socket", get(routes::terminal::browser_socket))

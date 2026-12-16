@@ -13,6 +13,7 @@ pub mod access;
 pub mod orgs;
 pub mod kit_catalog;
 pub mod kits;
+pub mod marketplace;
 pub mod backends;
 pub mod effort;
 pub mod cli_errors;

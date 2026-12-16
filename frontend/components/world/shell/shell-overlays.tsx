@@ -25,6 +25,7 @@ import {
   updateGroup,
 } from "@/lib/companion";
 import { cn } from "@/lib/utils";
+import { TOAST_TOP } from "../toast-kit";
 import { playArrival } from "../arrive";
 import { AwayCard } from "../away-card";
 import { BrowserViews } from "../browser-view";
@@ -420,7 +421,7 @@ export const ShellGlobalOverlays = memo(function ShellGlobalOverlays() {
   }, [splashUp, splashGone, setSplashGone]);
   return (
     <>
-      <div className="pointer-events-none fixed inset-x-0 top-[max(0.625rem,env(safe-area-inset-top))] z-99 flex justify-center px-3 sm:px-4">
+      <div className={cn("pointer-events-none fixed inset-x-0 z-99 flex justify-center px-3 sm:px-4", TOAST_TOP)}>
         <OfflineBanner controlPlane={data.controlPlane} onHeightChange={data.setBannerHeight} />
       </div>
       <Toasts

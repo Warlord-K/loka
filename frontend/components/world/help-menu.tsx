@@ -136,7 +136,7 @@ export function HelpMenu({ agentName, onAsk, onShortcuts, side = "right", align 
               <Question size={18} weight="duotone" className="shrink-0" />
               {unseen > 0 && (
                 <span className="absolute -right-1.5 -top-1 grid h-4.25 min-w-4.25 place-items-center rounded-md border-2 border-w-ink bg-w-gold px-0.5 text-w-3xs font-bold leading-none tabular-nums text-w-ink">
-                  {unseen > 9 ? "9+" : unseen}
+                  <span className="-translate-y-px">{unseen > 9 ? "9+" : unseen}</span>
                 </span>
               )}
             </span>

@@ -1205,10 +1205,15 @@
     "attempt_num": 3,
     "best_git_sha": "abcdef123456",
     "best_score": 0.92,
+    "best_test_score": 0.92,
+    "best_train_score": 0.94,
     "checks_passed": 4,
     "checks_total": 5,
     "deadline_at": "2026-12-11T09:08:40Z",
-    "paused_remaining_secs": 3600
+    "eval_verdict": "improved",
+    "noise_band": 0.02,
+    "paused_remaining_secs": 3600,
+    "quality_floor": 0.85
   },
   "quest_wait": {
     "checks_run": 3,
@@ -1283,21 +1288,28 @@
     "cost_usd": 0.42,
     "created_at": "2026-12-11T09:08:40Z",
     "duration_secs": 95,
+    "eval_verdict": "improved",
     "git_sha": "abcdef123456",
     "hypothesis": "Retry with bounded cache invalidation",
     "id": "11111111-2222-4333-8444-00000000005b",
     "key_learning": "Targeted invalidation avoids contention",
     "model": "sonnet",
+    "noise_band": 0.02,
     "outcome": "improved",
+    "quality_floor": 0.85,
     "run_id": "11111111-2222-4333-8444-000000000007",
     "score": 0.92,
     "session_id": "11111111-2222-4333-8444-000000000006",
-    "task_id": "11111111-2222-4333-8444-000000000005"
+    "task_id": "11111111-2222-4333-8444-000000000005",
+    "test_score": 0.92,
+    "train_score": 0.94
   },
   "reasoning_state": {
     "best_attempt_id": "11111111-2222-4333-8444-00000000005b",
     "best_git_sha": "abcdef123456",
     "best_score": 0.92,
+    "best_test_score": 0.92,
+    "best_train_score": 0.94,
     "constraints_status": [
       {
         "detail": "42 passed",
@@ -1310,12 +1322,15 @@
     ],
     "deadline_at": "2026-12-11T09:08:40Z",
     "hypothesis": "Retry with bounded cache invalidation",
+    "latest_eval_verdict": "improved",
     "next_plan": "Run full verify command",
+    "noise_band": 0.02,
     "open_questions": [
       "Check empty cache case"
     ],
     "paused_remaining_secs": 3600,
     "pinned_guidance": "Preserve backwards compatibility",
+    "quality_floor": 0.85,
     "revision": 4,
     "session_id": "11111111-2222-4333-8444-000000000006",
     "task_id": "11111111-2222-4333-8444-000000000005",
@@ -1560,10 +1575,15 @@
       "attempt_num": 3,
       "best_git_sha": "abcdef123456",
       "best_score": 0.92,
+      "best_test_score": 0.92,
+      "best_train_score": 0.94,
       "checks_passed": 4,
       "checks_total": 5,
       "deadline_at": "2026-12-11T09:08:40Z",
-      "paused_remaining_secs": 3600
+      "eval_verdict": "improved",
+      "noise_band": 0.02,
+      "paused_remaining_secs": 3600,
+      "quality_floor": 0.85
     },
     "plan_first": true,
     "plan_waiting": false,

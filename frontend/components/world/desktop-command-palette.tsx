@@ -10,7 +10,7 @@ import { runningTerminals, terminalSummaries, watchTerminals, type TerminalDevic
 import { keyProfile, shortcutKeycaps } from "@/lib/terminal-keys";
 import { Command } from "cmdk";
 import Glide from "./glide";
-import { Notepad, ChatsTeardrop, FolderOpen, AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X, ShieldCheck, ArrowLeft, ArrowRight, ArrowsIn, Broom, HandPalm, Lightbulb, LockKey, Package } from "@phosphor-icons/react";
+import { Notepad, ChatsTeardrop, FolderOpen, AppleLogo, Globe, ArrowsClockwise, Crown, ArrowCounterClockwise, Bell, BookOpenText, Buildings, CalendarDots, ChatCircleDots, CheckSquare, CircleHalf, ClockCounterClockwise, Code, Coins, Compass, Star, Desktop, DeviceMobile, DownloadSimple, FileText, FlowArrow, Gavel, GearSix, GraduationCap, Hash, Hammer, House, IdentificationBadge, IdentificationCard, Key, Keyboard, Lightning, ListChecks, MagnifyingGlass, MapTrifold, Microphone, Monitor, Moon, MusicNotes, Pause, PaperPlaneRight, Play, Plugs, Plus, PuzzlePiece, Rss, Scroll, ShareNetwork, SignOut, SkipForward, SlackLogo, Smiley, SpeakerHigh, SpeakerSlash, Square, SquareSplitHorizontal, SquareSplitVertical, SquaresFour, Student, Sun, Sword, TerminalWindow, TextAa, Timer, Trophy, UploadSimple, User, UserCircle, UserSwitch, UsersThree, X, ShieldCheck, ArrowLeft, ArrowRight, ArrowsIn, Broom, HandPalm, Lightbulb, LockKey, Package, Storefront } from "@phosphor-icons/react";
 import { GitHubMark, SlackMark } from "../brand-marks";
 import { DEFAULT_BINDINGS, comboKeys, type ShortcutId } from "@/lib/shortcuts";
 import { useShortcutBindings } from "./shortcuts";
@@ -26,7 +26,8 @@ import { INPUT_TAG_TONE_STYLES, cleanAnchorLabel, resolveInputTag } from "@/lib/
 import { useNeedsInputQuery } from "@/lib/world-queries";
 import { useInputTags } from "./chat-input-anchors";
 import { CATALOG_CATEGORY_LABELS, catalogScore } from "./kit-catalog";
-import { openKitInstall } from "@/lib/kits";
+import { marketplaceApi, openKitInstall } from "@/lib/kits";
+import { requestView } from "@/lib/view-tabs";
 import { openMessage, plainExcerpt } from "./message-links";
 import { StatusIcon } from "./quest-ui";
 import { CHUNKY, PILL_NEUTRAL } from "./styles";
@@ -342,6 +343,12 @@ export function DesktopCommandPalette({
     enabled: open && canRead,
     staleTime: 60_000,
   });
+  const communityMarketplaceQuery = useQuery({
+    queryKey: qk.marketplace("community"),
+    queryFn: () => marketplaceApi.list({ source: "community" }),
+    enabled: open && canRead,
+    staleTime: 60_000,
+  });
   const [people, setPeople] = useState<Person[]>([]);
   const needsPeople = Boolean(results?.quests.some((q) => !q.assigned_agent_id && q.assignee_user_id));
   useEffect(() => {
@@ -534,6 +541,7 @@ export function DesktopCommandPalette({
     { id: "set-before-big-work", label: "Before big work", hint: "", icon: FlowArrow, available: canWrite, run: you("main-agent"), group: "Settings", keywords: "ask clarify unclear just build always show plan" },
     { id: "set-input-tags", label: "Needs-you tags", hint: "", icon: ListChecks, available: canWrite, run: you("main-agent", "world-input-tags"), group: "Settings", keywords: "needs you tags categories anchors decision draft reply action review" },
     { id: "set-rules", label: "Rules", hint: "", icon: Scroll, available: true, run: you("rules", "world-rules"), group: "Settings", keywords: "instructions talking working careful sandbox host permissions" },
+    { id: "open-marketplace", label: "Open Marketplace", hint: "", icon: Storefront, available: canRead, run: () => requestView("marketplace"), group: "Settings", keywords: "marketplace community store skills agents teams mcp browse submit review catalog" },
     { id: "set-kits", label: "Shared setups", hint: "", icon: Package, available: canWrite, run: you("kits"), group: "Settings", keywords: "share kit kits setup tools skills equip agent team template install link" },
     { id: "install-kit", label: "Install shared setup from link", hint: "", icon: DownloadSimple, available: canWrite, run: () => openKitInstall(), group: "Settings", keywords: "install shared setup kit link url file import template" },
     { id: "kit-catalog", label: "Tool and skill catalog", hint: "", icon: Plugs, available: canRead && Boolean(mainAgent ?? agents[0]), run: go({ kind: "catalog", agentId: (mainAgent ?? agents[0])?.id ?? "" }), group: "Settings", keywords: "catalog tools skills mcp servers install linear sentry figma postgres playwright notion github vercel slack" },
@@ -686,6 +694,27 @@ export function DesktopCommandPalette({
       .slice(0, 6)
       .map((match) => match.item);
   }, [catalogQuery.data, canRead, open, query]);
+  const communityMarketplaceHits = useMemo(() => {
+    if (!open || !query || !canRead) return [];
+    const list = communityMarketplaceQuery.data ?? [];
+    return list
+      .map((item, index) => ({
+        item,
+        index,
+        score: paletteScore(`marketplace:${item.id}`, query, [
+          item.title,
+          item.summary,
+          item.author,
+          item.category,
+          item.kind,
+          ...item.tags,
+        ]),
+      }))
+      .filter((match) => match.score > 0)
+      .sort((left, right) => right.score - left.score || left.index - right.index)
+      .slice(0, 6)
+      .map((match) => match.item);
+  }, [communityMarketplaceQuery.data, canRead, open, query]);
   const changeHits = useMemo(() => {
     if (query.length < 3 || !terms.length) return [];
     const found: { index: number; title: string; detail: string; date: string; score: number }[] = [];
@@ -1167,6 +1196,21 @@ export function DesktopCommandPalette({
                   detail={[item.kind === "skill" ? "Skill" : "MCP server", CATALOG_CATEGORY_LABELS[item.category], item.summary].join(" · ")}
                   aside={item.installed ? "Installed" : item.missing_keys.length > 0 ? "Needs key" : "Install"}
                   onSelect={jump({ kind: "catalog", agentId: (mainAgent ?? agents[0])!.id, slug: item.slug })}
+                />
+              ))}
+            </HitGroup>
+          )}
+          {communityMarketplaceHits.length > 0 && (
+            <HitGroup heading="Community Marketplace">
+              {communityMarketplaceHits.map((item) => (
+                <HitRow
+                  key={item.id}
+                  value={`hit:marketplace:${item.id}`}
+                  icon={<Storefront size={16} weight="duotone" className="shrink-0 text-w-link" />}
+                  title={item.title}
+                  detail={[item.kind, `by ${item.author}`, item.summary].join(" · ")}
+                  aside="Preview & install"
+                  onSelect={() => select(() => (item.token ? openKitInstall(`kit:${item.token}`) : requestView("marketplace")))}
                 />
               ))}
             </HitGroup>

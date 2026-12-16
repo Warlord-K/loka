@@ -337,12 +337,13 @@ impl AppServer {
         scrub_stderr(&self.secrets, &self.stderr_tail())
     }
     pub async fn shutdown(mut self) {
-        drop(self.stdin);
-        if tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await.is_err() {
-            if let Err(e) = self.child.kill().await {
-                warn!(error = %e, "Could not stop warm Codex app-server");
-            }
-        }
+        crate::cli::shutdown_child_tree(
+            &mut self.child,
+            self.stdin,
+            Duration::from_secs(3),
+            "warm Codex app-server",
+        )
+        .await;
     }
 
     async fn open_work_thread(&mut self, opts: &CliOptions<'_>) -> Result<String> {

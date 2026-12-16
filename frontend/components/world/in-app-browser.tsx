@@ -44,7 +44,7 @@ import { useWorldEvent } from "./loka-client";
 import { MAIN_TARGET, sendQuote } from "./quote";
 import { FOCUS, INPUT, PIXEL } from "./styles";
 import { REVEAL_MOTION } from "./motion";
-import { WSelect } from "./controls";
+import { WSelect, Checkbox } from "./controls";
 import { Keycap } from "./keycap";
 import { Shimmer } from "./shimmer";
 
@@ -948,7 +948,7 @@ function HandOff({
       </div>
       {agent && (
         <label className="flex items-center gap-2 text-w-text2">
-          <input type="checkbox" checked={has || share} disabled={has} onChange={(e) => setShare(e.target.checked)} />
+          <Checkbox checked={has || share} disabled={has} onChange={(e) => setShare(e.target.checked)} />
           {has ? `${agent.name} already uses your ${profile} logins.` : `Let ${agent.name} use your ${profile} logins for this.`}
         </label>
       )}

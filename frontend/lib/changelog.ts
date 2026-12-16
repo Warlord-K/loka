@@ -6,6 +6,20 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-16",
+    title: "Loka Marketplace, Eval and Hillclimb, and a lighter Mac app",
+    items: [
+      "**Loka Marketplace**: browse official Loka tools and skills in one place, with clear safety labels and one-click preview and install.",
+      "**Share skills**: share any standalone skill as an unlisted link or setup file, just like agents and teams.",
+      "**Built-in Eval & Hillclimb skill**: install Eval & Hillclimb from Tools and skills or Cmd K to build real-data binary evals with two sign-off gates, 5-pass baseline noise measurement, and autonomous hillclimbing across Claude, omp, Codex, Cursor, and OpenCode.",
+      "**Overfit and noise guardrails in Persistent Reasoning**: checkpoints can track train score, held-out test score, noise band, and quality floor, flagging overfit, within-noise, and below-floor rounds in the Reasoning Ledger so noisy edits revert cleanly.",
+      "Lower CPU, memory, and battery usage on Mac: animations, maps, and checks pause whenever Loka is covered by another window, unused browser tabs and caches free memory automatically, and your Mac sleeps normally when no task is running.",
+      "**Edit drafts in place**: double click a drafted reply to edit it right where it sits, with the word you clicked already selected. Press Escape or Cmd Enter when you are done.",
+      "**Compact task cards**: task cards in chat show a short preview of the goal and link to the task room, where the full brief lives, and to the task folder.",
+      "Pictures and videos you send appear in chat right away without loading again, work in a task room shows after the task starts instead of above it, and message actions like Copy and Reply no longer get cut off.",
+    ],
+  },
+  {
     date: "2026-12-15",
     title: "Questions above the message box and smoother jumps in chat",
     items: [

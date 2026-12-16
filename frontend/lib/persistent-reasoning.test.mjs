@@ -5,7 +5,10 @@ import { questChanged } from "./quest-status.ts";
 import {
   applyOptimisticReasoningPatch,
   classifyAttemptCheckpoints,
+  evalVerdictMeta,
+  formatEvalMetric,
   formatReasoningCountdown,
+  hasEvalGuardMetrics,
   persistentSummaryFromLedger,
   persistentSummaryText,
   rollbackOptimisticReasoning,
@@ -100,6 +103,11 @@ test("persistent summaries reflect the current ledger without another fetch", ()
     checks_total: 2,
     active_cli: "codex",
     active_model: "gpt-6",
+    best_train_score: null,
+    best_test_score: null,
+    noise_band: null,
+    quality_floor: null,
+    eval_verdict: null,
   });
   assert.equal(persistentSummaryText(summary, now), "Attempt 2 · 02:03:04 remaining · 1/2 checks");
   assert.equal(questChanged({ type: "reasoning.updated" }), true);
@@ -155,4 +163,28 @@ test("effortsForModel uses runner-reported model levels and falls back cleanly",
   assert.equal(effortLabel("xhigh"), "Extra high");
   assert.equal(effortLabel(null), "Default");
   assert.deepEqual(effortOptionsFor(["max", "low", "bogus"]).map((o) => o.value), ["low", "max"]);
+});
+
+test("eval guard helpers format metrics, classify verdicts, and fade reverted rounds", () => {
+  assert.equal(formatEvalMetric(0.86), "0.86");
+  assert.equal(formatEvalMetric(0.8654), "0.865");
+  assert.equal(formatEvalMetric(420), "420");
+  assert.equal(formatEvalMetric(null), null);
+  assert.deepEqual(evalVerdictMeta("improved"), { label: "Improved", tone: "ok" });
+  assert.deepEqual(evalVerdictMeta("within_noise"), { label: "Within noise", tone: "muted" });
+  assert.deepEqual(evalVerdictMeta("overfit"), { label: "Overfit", tone: "warn" });
+  assert.deepEqual(evalVerdictMeta("below_floor"), { label: "Below floor", tone: "danger" });
+  assert.equal(evalVerdictMeta(null), null);
+  assert.equal(hasEvalGuardMetrics(ledger.state), false);
+  assert.equal(hasEvalGuardMetrics({ ...ledger.state, best_test_score: 0.86 }), true);
+
+  const evalAttempts = [
+    { ...ledger.attempts[0], id: "e1", attempt_num: 1, score: 0.8, train_score: 0.82, test_score: 0.8, eval_verdict: "improved", git_sha: "aaa" },
+    { ...ledger.attempts[0], id: "e2", attempt_num: 2, score: 0.8, train_score: 0.92, test_score: 0.8, eval_verdict: "overfit", git_sha: "bbb" },
+    { ...ledger.attempts[0], id: "e3", attempt_num: 3, score: 0.85, train_score: 0.87, test_score: 0.85, eval_verdict: "improved", git_sha: "ccc" },
+  ];
+  const nodes = classifyAttemptCheckpoints(evalAttempts, "e3", "ccc", 0.85);
+  assert.equal(nodes[1].faded, true);
+  assert.equal(nodes[2].isBest, true);
+  assert.equal(nodes[2].faded, false);
 });

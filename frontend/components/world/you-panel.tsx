@@ -15,7 +15,7 @@ import { AgentGrants } from "./agent-grants";
 import { HostPermissionsPanel } from "./host-permissions-ui";
 import { useQuery } from "@tanstack/react-query";
 import { qk } from "@/lib/query-keys";
-import { CollapsibleSwap, ConfirmDelete, WSelect, Segmented } from "./controls";
+import { CollapsibleSwap, ConfirmDelete, WSelect, Segmented, Slider } from "./controls";
 import { PLAYER_LOOK } from "./engine";
 import type { BeforeBigWork, Me } from "./hud";
 import { BTN, BTN_DANGER, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, BTN_SM, FIELD, FIELD_FOCUS_WITHIN, FOCUS, INPUT, PILL_NEUTRAL } from "./styles";
@@ -316,17 +316,16 @@ function SoundsPage({ musicOpen = false, onToggleMusic }: { musicOpen?: boolean;
             title="Volume"
             control={
               <div className={cn("flex w-full max-w-56 items-center gap-3 @lg:w-56", !prefs.on && "opacity-50")}>
-                <input
-                  type="range"
+                <Slider
                   min={0}
                   max={100}
                   step={5}
                   disabled={!prefs.on}
                   value={Math.round(prefs.volume * 100)}
-                  onChange={(e) => setPrefs({ ...prefs, volume: Number(e.target.value) / 100 })}
+                  onChange={(v) => setPrefs({ ...prefs, volume: v / 100 })}
                   onPointerUp={() => previewSound("notify")}
                   aria-label="Sound volume"
-                  className="h-4 min-w-0 flex-1 accent-w-teal"
+                  className="flex-1"
                 />
                 <span className="w-9 text-right font-mono text-w-xs tabular-nums text-w-muted">{Math.round(prefs.volume * 100)}%</span>
               </div>

@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import type { WorldEvent } from "@/lib/world";
 import { useWorldEvent } from "./loka-client";
 import { attachMusicHost, DEFAULT_TRACKS, musicCommand, playTrack, setMusicOn, setMusicShuffle, setMusicVolume, skipMusic, toggleMusicPause, useMusic, type Track } from "./music";
-import { CollapsibleDisclosure } from "./controls";
+import { CollapsibleDisclosure, Slider } from "./controls";
 import { CHUNKY, PANEL } from "./styles";
 
 function isTrack(v: unknown): v is Track {
@@ -83,14 +83,13 @@ export function MusicDock({ open, meId, onClose }: { open: boolean; meId: string
           >
             <Shuffle size={15} weight="bold" />
           </button>
-          <input
-            type="range"
+          <Slider
             min={0}
             max={100}
             value={Math.round(music.prefs.volume * 100)}
-            onChange={(e) => setMusicVolume(Number(e.target.value) / 100)}
+            onChange={(v) => setMusicVolume(v / 100)}
             aria-label="Music volume"
-            className="min-w-0 flex-1 accent-w-teal"
+            className="flex-1"
           />
         </div>
         {music.custom && (

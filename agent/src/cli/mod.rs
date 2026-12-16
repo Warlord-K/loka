@@ -1249,38 +1249,125 @@ pub async fn kill_process_trees(roots: Vec<u32>) {
     if roots.is_empty() {
         return;
     }
-    let Some(parents) = process_parents().await else {
+    let mut descendants = roots.clone();
+    if let Some(parents) = process_parents().await {
+        let mut children = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+        for (pid, parent) in parents {
+            children.entry(parent).or_default().push(pid);
+        }
+        let mut pending = roots;
+        while let Some(parent) = pending.pop() {
+            for child in children.remove(&parent).unwrap_or_default() {
+                descendants.push(child);
+                pending.push(child);
+            }
+        }
+    }
+    let self_pid = std::process::id();
+    descendants.retain(|pid| *pid > 1 && *pid != self_pid);
+    descendants.sort_unstable();
+    descendants.dedup();
+    if descendants.is_empty() {
         return;
+    }
+    #[cfg(unix)]
+    {
+        for &pid in &descendants {
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        while tokio::time::Instant::now() < deadline {
+            if descendants.iter().all(|&pid| unsafe { libc::kill(pid as libc::pid_t, 0) } != 0) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        for &pid in &descendants {
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let pids = descendants.iter().map(u32::to_string).collect::<Vec<_>>();
+        let mut term = tokio::process::Command::new("kill");
+        term.arg("-TERM")
+            .args(&pids)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = term.status().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut kill = tokio::process::Command::new("kill");
+        kill.arg("-KILL")
+            .args(&pids)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = kill.status().await;
+    }
+}
+
+async fn descendants_of(root: u32) -> Vec<(u32, Option<u64>)> {
+    let Some(parents) = process_parents().await else {
+        return Vec::new();
     };
     let mut children = std::collections::BTreeMap::<u32, Vec<u32>>::new();
     for (pid, parent) in parents {
         children.entry(parent).or_default().push(pid);
     }
-    let mut descendants = roots.clone();
-    let mut pending = roots;
+    let mut out = Vec::new();
+    let mut pending = vec![root];
     while let Some(parent) = pending.pop() {
         for child in children.remove(&parent).unwrap_or_default() {
-            descendants.push(child);
+            out.push((child, process_start(child)));
             pending.push(child);
         }
     }
-    if descendants.is_empty() {
+    out
+}
+
+pub(crate) async fn shutdown_child_tree<T>(
+    child: &mut tokio::process::Child,
+    stdin: T,
+    grace: Duration,
+    label: &str,
+) {
+    let root = child.id();
+    let before = match root {
+        Some(pid) => descendants_of(pid).await,
+        None => Vec::new(),
+    };
+    drop(stdin);
+    if tokio::time::timeout(grace, child.wait()).await.is_err() {
+        let mut targets = Vec::new();
+        if let Some(pid) = root {
+            targets.push(pid);
+        }
+        for (pid, started) in &before {
+            if started.is_some() && process_start(*pid) == *started && !targets.contains(pid) {
+                targets.push(*pid);
+            }
+        }
+        if !targets.is_empty() {
+            kill_process_trees(targets).await;
+        }
+        if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+            if let Err(error) = child.kill().await {
+                tracing::warn!(%error, label, "Could not kill warm CLI session");
+            }
+            let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+        }
         return;
     }
-    let pids = descendants.iter().map(u32::to_string).collect::<Vec<_>>();
-    let mut term = tokio::process::Command::new("kill");
-    term.arg("-TERM")
-        .args(&pids)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let _ = term.status().await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let mut kill = tokio::process::Command::new("kill");
-    kill.arg("-KILL")
-        .args(&pids)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let _ = kill.status().await;
+    let survivors: Vec<u32> = before
+        .into_iter()
+        .filter_map(|(pid, started)| (started.is_some() && process_start(pid) == started).then_some(pid))
+        .collect();
+    if !survivors.is_empty() {
+        kill_process_trees(survivors).await;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1390,6 +1477,41 @@ pub(crate) fn process_start(_pid: u32) -> Option<u64> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) async fn process_parents() -> Option<BTreeMap<u32, u32>> {
+    const PROC_ALL_PIDS: u32 = 1;
+    let bytes = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if bytes <= 0 {
+        return None;
+    }
+    let capacity = (bytes as usize / std::mem::size_of::<libc::pid_t>()).saturating_add(64);
+    let mut pids = vec![0 as libc::pid_t; capacity];
+    let filled = unsafe {
+        libc::proc_listpids(
+            PROC_ALL_PIDS,
+            0,
+            pids.as_mut_ptr().cast(),
+            (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+        )
+    };
+    if filled <= 0 {
+        return None;
+    }
+    let count = (filled as usize) / std::mem::size_of::<libc::pid_t>();
+    let mut map = BTreeMap::new();
+    for &pid in &pids[..count] {
+        if pid <= 0 {
+            continue;
+        }
+        let pid = pid as u32;
+        if let ProcessLookup::Found(ppid) = parent_pid_checked(pid) {
+            map.insert(pid, ppid);
+        }
+    }
+    Some(map)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(crate) async fn process_parents() -> Option<BTreeMap<u32, u32>> {
     let output = tokio::process::Command::new("ps")
         .args(["-axo", "pid=,ppid="])

@@ -172,6 +172,25 @@ test("world UI sizes in rem instead of arbitrary pixel classes", () => {
   assert.deepEqual(found, [], "Size World UI in rem (Tailwind scale or [..rem]), not [..px], so large-screen scaling works.");
 });
 
+test("world UI uses shared Checkbox, WSelect and TextArea instead of native controls and resize handles", () => {
+  const roots = ["frontend/components/world", "frontend/components/kits", "frontend/components/admin"];
+  const found = [];
+  for (const path of repoFiles(roots, new Set([".tsx"]))) {
+    const rel = posixRel(path);
+    if (rel.endsWith("components/world/controls.tsx")) continue;
+    const text = readRepoText(path);
+    if (/type="checkbox"/.test(text)) found.push(`${rel} uses a native checkbox; use Checkbox from controls.tsx`);
+    if (/<select\b/.test(text)) found.push(`${rel} uses a native select; use WSelect from controls.tsx`);
+    if (/type="range"/.test(text) && !rel.endsWith("components/world/video-player.tsx")) found.push(`${rel} uses a native range input; use Slider from controls.tsx`);
+    if (/(?:^|[\s"'`])resize-(?:x|y|both)(?=[\s"'`])/m.test(text)) found.push(`${rel} has a drag-to-resize text box; use TextArea from controls.tsx`);
+    for (const m of text.matchAll(/<textarea\b[\s\S]*?\/>/g)) {
+      const viaVariable = /className=\{[A-Za-z_]\w*\}/.test(m[0]) && text.includes("resize-none");
+      if (!/resize-none|aria-hidden/.test(m[0]) && !viaVariable) found.push(`${rel} has a <textarea> without resize-none; use TextArea from controls.tsx`);
+    }
+  }
+  assert.deepEqual(found, [], "Use Checkbox, WSelect, Slider and TextArea (auto-growing, no resize corner) from controls.tsx.");
+});
+
 test("world UI uses w-* theme tokens instead of raw hex Tailwind classes", () => {
   const found = scanLines(["frontend/components/world"], new Set([".tsx"]), {
     quickCheck: (text) => text.includes("[#"),

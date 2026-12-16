@@ -650,6 +650,7 @@ pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
     ("suggest-quests", include_str!("../../../skills/suggest-quests/SKILL.md")),
     ("repo-team", include_str!("../../../skills/repo-team/SKILL.md")),
     ("goal-kit", include_str!("../../../skills/goal-kit/SKILL.md")),
+    ("eval-hillclimb", include_str!("../../../skills/eval-hillclimb/SKILL.md")),
 ];
 
 pub fn builtin_skill(name: &str) -> Option<&'static str> {

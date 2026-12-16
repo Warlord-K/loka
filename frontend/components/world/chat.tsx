@@ -17,6 +17,7 @@ import {
 import { getWorldScopeTag, usePeopleQuery, useWorldPrefetchers, useWorldScopeTag } from "@/lib/world-queries";
 import { ArrowLeft, CaretRight, ChatsCircle, Hash, PencilSimple, Plus, Star, UserCircle, UsersThree, X } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
+import { LruCache } from "@/lib/lru-cache";
 import { conversationIsForeground, conversationIsForegroundNow, guardedDetailLoader, type ConversationForeground, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { navigationDetails } from "@/lib/navigation-details";
 import { applyNotificationsSyncToChannels } from "@/lib/notifications-sync";
@@ -135,7 +136,7 @@ function ChatGroup({ title, count, icon, initialOpen = false, forceOpen = false,
   );
 }
 
-const channelStore = new Map<string, CachedChannel>();
+const channelStore = new LruCache<string, CachedChannel>(CHANNEL_CACHE_SIZE);
 function channelRunnersMap(agents: WorldAgent[], meId: string | null): Map<string, RunCommand> {
   const map = new Map<string, RunCommand>();
   for (const a of agents) {
@@ -552,9 +553,7 @@ export function ChatPanel({
     const cache = channelCache.current;
     const nextMessages = update.messages?.slice(-CHANNEL_CACHE_MESSAGES) ?? cache.get(key)?.messages;
     const value = { ...cache.get(key), ...update, messages: nextMessages };
-    cache.delete(key);
     cache.set(key, value);
-    while (cache.size > CHANNEL_CACHE_SIZE) cache.delete(cache.keys().next().value!);
     const scoped = qk.scoped(getWorldScopeTag());
     if (update.detail) queryClient.setQueryData<ChannelDetail>(scoped.channelDetail(id), update.detail);
     if (nextMessages) queryClient.setQueryData<ChannelMessage[]>(scoped.channelMessages(id), nextMessages);

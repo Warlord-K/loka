@@ -518,7 +518,8 @@ test("room chat stays quiet and quick asks are explicit", () => {
   assert.match(room, /group relative w-full select-text/);
   assert.match(room, /mine \? "bg-w-teal\/10" : "bg-w-card\/70"/);
   assert.match(room, /<QuestCard .* fullWidth \/>/);
-  assert.match(chatKit, /!fullWidth && "max-w-\[min\(100%,32rem\)\]"/);
+  assert.match(chatKit, /fullWidth \? "max-w-\[min\(100%,40rem\)\]" : "max-w-\[min\(100%,32rem\)\]"/);
+  assert.match(room, /roomTaskId=\{taskId\}/);
   assert.match(room, /meta\.room_only \? `\$\{who\} in the room`/);
   assert.match(room, /room\\\.part_added\$/);
   assert.match(room, /setNeedsYouMessages\(room\.needs_you_messages \? applyRoomSettlements\(room\.needs_you_messages, localSettlements\.current\) : undefined\)/);

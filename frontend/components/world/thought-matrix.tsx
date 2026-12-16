@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
+import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import { cn } from "@/lib/utils";
 import { buildThoughtProfile } from "@/lib/thought-steps";
-
 export type ThoughtMatrixMode = "live" | "compact" | "rail" | "badge";
 export type ThoughtMatrixAccent = "teal" | "alert" | "danger";
 export type ThoughtMatrixBadgeVariant = "wave" | "scan" | "idle";
@@ -25,8 +25,7 @@ const staticRepainters = new Set<() => void>();
 let rafId: number | null = null;
 let lastFrameMs = 0;
 let themeObserver: MutationObserver | null = null;
-let visibilityAttached = false;
-
+let unsubscribeVisibility: (() => void) | null = null;
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
@@ -40,30 +39,29 @@ function stopLoop() {
 
 function tick(now: number) {
   rafId = null;
-  if (activePainters.size === 0 || (typeof document !== "undefined" && document.hidden)) return;
+  if (activePainters.size === 0 || !isAppVisible()) return;
   const resizing = typeof document !== "undefined" && document.documentElement.hasAttribute("data-pane-resizing");
   if (!resizing && now - lastFrameMs >= FRAME_INTERVAL_MS) {
     lastFrameMs = now;
     for (const paint of activePainters) paint(now);
   }
-  if (activePainters.size > 0) {
+  if (activePainters.size > 0 && isAppVisible()) {
     rafId = requestAnimationFrame(tick);
   }
 }
 
 function ensureLoop() {
   if (typeof window === "undefined" || prefersReducedMotion()) return;
-  if (!visibilityAttached && typeof document !== "undefined") {
-    visibilityAttached = true;
-    document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
+  if (!unsubscribeVisibility) {
+    unsubscribeVisibility = subscribeAppVisibility(() => {
+      if (!isAppVisible()) {
         stopLoop();
       } else if (activePainters.size > 0 && rafId === null) {
         rafId = requestAnimationFrame(tick);
       }
     });
   }
-  if (rafId === null && activePainters.size > 0 && !document.hidden) {
+  if (rafId === null && activePainters.size > 0 && isAppVisible()) {
     rafId = requestAnimationFrame(tick);
   }
 }
@@ -405,7 +403,11 @@ export function ThoughtMatrix({
 
     return () => {
       activePainters.delete(paint);
-      if (activePainters.size === 0) stopLoop();
+      if (activePainters.size === 0) {
+        stopLoop();
+        unsubscribeVisibility?.();
+        unsubscribeVisibility = null;
+      }
       if (resizeFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(resizeFrame);
       observer?.disconnect();
       unsubTheme();

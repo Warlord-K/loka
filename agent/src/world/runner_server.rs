@@ -1465,6 +1465,10 @@ impl RunnerCoordinator {
                     ledger.state.paused_remaining_secs,
                     chrono::Utc::now(),
                 );
+                let eval_stall_streak = loka_shared::persistent_reasoning::consecutive_eval_stall(&ledger.attempts);
+                let quality_floor_met = ledger.state.quality_floor.map(|floor| {
+                    ledger.state.best_test_score.is_some_and(|best| best + 1e-9 >= floor)
+                });
                 crate::hooks::PersistentStopState {
                     attempt_num: ledger.attempts.last().map(|a| a.attempt_num).unwrap_or(0),
                     min_attempts: *min_attempts,
@@ -1475,6 +1479,10 @@ impl RunnerCoordinator {
                     verify_passed: *verify_passed,
                     verify_detail: verify_detail.as_deref(),
                     consecutive_non_improving: *consecutive,
+                    latest_eval_verdict: ledger.state.latest_eval_verdict.as_deref(),
+                    eval_stall_streak,
+                    best_git_sha: ledger.state.best_git_sha.as_deref(),
+                    quality_floor_met,
                 }
             },
         );

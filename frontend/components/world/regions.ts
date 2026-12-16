@@ -442,8 +442,14 @@ export function buildRegionWorld(region: Region, items: MapItem[], cameFrom: str
     }
   });
 
+  const groundState = r.state();
   const ground = paintRegionGround(tiles, reserved, theme, r);
+  const waterState = r.state();
   const waterFrames = theme.water === "river" ? paintWater(tiles, r, REGION_GEO) : [makeCanvas(1, 1)];
+  const rebuildSurfaces = () => ({
+    ground: paintRegionGround(tiles, reserved, theme, rng(groundState)),
+    waterFrames: theme.water === "river" ? paintWater(tiles, rng(waterState), REGION_GEO) : [makeCanvas(1, 1)],
+  });
   const arrival = arrivalFor({ places: k.places, w: MAP_W, h: MAP_H }, cameFrom) ?? arrivalFor({ places: k.places, w: MAP_W, h: MAP_H }, HEARTH);
   const spawn = arrival ? { x: arrival.x, y: arrival.y } : { x: 28 * T, y: 25 * T + 8 };
   const spots = regionSpots(k, r);
@@ -463,6 +469,7 @@ export function buildRegionWorld(region: Region, items: MapItem[], cameFrom: str
     solid,
     ground,
     waterFrames,
+    rebuildSurfaces,
     waterTop: 27,
     objects: k.objects,
     lights: k.lights,

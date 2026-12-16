@@ -720,7 +720,7 @@ export function HomeView({
                             </span>
                             <span className="min-w-0 flex-1">
                               <span className="flex items-baseline gap-1.5">
-                                <span className="line-clamp-2 text-w-sm font-medium leading-snug text-w-strong">{cleanAnchorLabel(anchor.input_label)}</span>
+                                <span className="block wrap-break-word text-w-sm font-medium leading-snug text-w-strong">{cleanAnchorLabel(anchor.input_label)}</span>
                                 <span className="shrink-0 text-w-2xs text-w-muted">{agentLabel}</span>
                               </span>
                               <span className="mt-1 flex items-center gap-1.5 text-w-2xs font-medium leading-none">
@@ -754,7 +754,7 @@ export function HomeView({
                             </LeadIcon>
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className={cn("line-clamp-2 text-w-sm font-medium leading-snug", done ? "text-w-text2" : "text-w-text")}>{todo.text}</span>
+                            <span className={cn("block wrap-break-word text-w-sm font-medium leading-snug", done ? "text-w-text2" : "text-w-text")}>{todo.text}</span>
                             <span className="mt-1 flex min-w-0 items-center gap-1.5 text-w-2xs font-medium leading-none">
                               <span className={cn("shrink-0", done ? "text-w-ok" : "text-w-warn")}>{done ? "Done" : "Waiting for your okay"}</span>
                               {detail && (
@@ -1137,7 +1137,7 @@ function NoteRow({ event, lead, title, ask, className, onOpen, onClear }: { even
     <motion.li data-home-row="" exit={{ opacity: 0, transition: { duration: 0.12, ease: EASE_SMOOTH } }} className={cn("group/note relative z-1 flex min-h-14 flex-wrap items-start gap-x-3 gap-y-2 px-2.5 py-2", className)}>
       <span className="mt-0.5 flex shrink-0">{lead}</span>
       <button type="button" onClick={onOpen} className={cn("min-w-0 flex-1 rounded-md text-left", FOCUS, "focus-visible:ring-offset-0")}>
-        <span className="line-clamp-2 wrap-break-word text-w-sm font-medium leading-snug text-w-text group-hover/note:text-w-strong">{title}</span>
+        <span className="block wrap-break-word text-w-sm font-medium leading-snug text-w-text group-hover/note:text-w-strong">{title}</span>
         <span className="mt-1 flex items-center gap-1.5 text-w-2xs font-medium leading-none text-w-muted">
           <RelativeTime at={event.created_at} />
           {ask && <span className="text-w-warn">· Waiting on you</span>}

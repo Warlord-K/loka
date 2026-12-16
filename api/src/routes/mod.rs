@@ -9,6 +9,7 @@ pub mod github;
 pub mod link_preview;
 pub mod omp_config;
 pub mod onboarding;
+pub mod marketplace;
 pub mod readiness;
 pub mod practice;
 pub mod pages;

@@ -6,9 +6,9 @@ import { context, ellipse, makeCanvas } from "./pixels";
 import { figureOf, figurePending, heldGearOf, newArtOn, placeArt, rememberThing, thingKey, thingOf, type Placed, type ThingImage } from "./sprites";
 import { T, type Activity, type Light, type Npc, type Place, type Spot, type World, type WorldObject } from "./world";
 import { drawBookArt, drawHeldArt, drawIconArt, drawParticleArt, drawPips, drawPipsArt, drawRune, drawSlime, drawSlimeArt, drawStation, drawStationArt, drawStatusArt, drawTool, drawToolArt, slimeArtAt, slimeAt, stationAt, STRIKE_PERIOD, tempo, WORK_LIGHT } from "./work";
+import { isAppVisible, subscribeAppVisibility } from "@/lib/app-visibility";
 import { TEXT_SCALE_EVENT } from "@/lib/text-scale";
 import { MAX_DPR, placed, snapScale, spriteGrid, walkFrame } from "@/lib/sprite-manifest";
-
 export type Target =
   | { kind: "resident"; id: string }
   | { kind: "plot"; index: number }
@@ -165,7 +165,7 @@ export type Weather = "clear" | "rain" | "leaves" | "snow" | "fog";
 
 const MAX_PARTICLES = 420;
 const FRAME_MS = 1000 / 60;
-const PAUSED_FRAME_MS = 1000 / 30;
+const SURFACE_RELEASE_MS = 30_000;
 const NPC_SPEED = 38;
 const FIREWORK_COLORS = ["#ffd45a", "#ff6f91", "#7ee0d2", "#9fdcff", "#c39bff", "#9bf08b"];
 
@@ -292,6 +292,8 @@ export class LokaEngine {
   private raf = 0;
   private last = 0;
   private hidden = false;
+  private effectiveHidden = false;
+  private surfaceReleaseTimer: number | null = null;
   private destroyed = false;
   private t = 0;
   private peacockSprite = makePeacock();
@@ -366,15 +368,53 @@ export class LokaEngine {
     this.weatherAmount = opts.reducedMotion || this.weather === "clear" ? 0 : 1;
     if (opts.fadeIn && !opts.reducedMotion) this.fade = { t: 0.2, dur: 0.4, mid: null };
     this.hidden = Boolean(opts.hidden);
+    this.effectiveHidden = this.hidden || !isAppVisible();
     this.bind();
-    if (this.hidden) {
+    this.cleanup.push(subscribeAppVisibility(() => this.syncVisibility()));
+    if (this.effectiveHidden) {
       this.releaseBackings();
+      this.scheduleSurfaceRelease();
     } else {
       this.resize();
       this.render();
-      this.last = performance.now();
-      this.raf = requestAnimationFrame(this.loop);
+      this.startLoop();
     }
+  }
+
+  private shouldRun(): boolean {
+    return !this.destroyed && !this.effectiveHidden && (!this.paused || this.fade !== null);
+  }
+
+  private stopLoop(): void {
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+  }
+
+  private startLoop(): void {
+    if (!this.shouldRun() || this.raf) return;
+    this.last = performance.now();
+    this.due = 0;
+    this.raf = requestAnimationFrame(this.loop);
+  }
+
+  private cancelSurfaceRelease(): void {
+    if (this.surfaceReleaseTimer !== null) {
+      window.clearTimeout(this.surfaceReleaseTimer);
+      this.surfaceReleaseTimer = null;
+    }
+  }
+
+  private scheduleSurfaceRelease(): void {
+    if (this.destroyed || this.surfaceReleaseTimer !== null) return;
+    this.surfaceReleaseTimer = window.setTimeout(() => {
+      this.surfaceReleaseTimer = null;
+      if (!this.destroyed && this.effectiveHidden) {
+        this.releaseBackings();
+        this.releaseWorldSurfaces();
+      }
+    }, SURFACE_RELEASE_MS);
   }
 
   private releaseBackings(): void {
@@ -384,11 +424,56 @@ export class LokaEngine {
     if (this.light.height !== 0) this.light.height = 0;
   }
 
+  private releaseWorldSurfaces(): void {
+    if (this.world.ground) {
+      this.world.ground.width = 0;
+      this.world.ground.height = 0;
+      this.world.ground = null;
+    }
+    if (this.world.waterFrames) {
+      for (const frame of this.world.waterFrames) {
+        frame.width = 0;
+        frame.height = 0;
+      }
+      this.world.waterFrames = null;
+    }
+  }
+
+  private ensureWorldSurfaces(): { ground: HTMLCanvasElement; waterFrames: HTMLCanvasElement[] } | null {
+    if (!this.world.ground || !this.world.waterFrames) {
+      if (!this.world.rebuildSurfaces) return null;
+      this.releaseWorldSurfaces();
+      const rebuilt = this.world.rebuildSurfaces();
+      this.world.ground = rebuilt.ground;
+      this.world.waterFrames = rebuilt.waterFrames;
+    }
+    return { ground: this.world.ground, waterFrames: this.world.waterFrames };
+  }
+
+  private syncVisibility(): void {
+    if (this.destroyed) return;
+    const nextHidden = this.hidden || !isAppVisible();
+    if (nextHidden === this.effectiveHidden) return;
+    this.effectiveHidden = nextHidden;
+    if (nextHidden) {
+      this.stopLoop();
+      this.releaseBackings();
+      this.scheduleSurfaceRelease();
+      return;
+    }
+    this.cancelSurfaceRelease();
+    this.resize();
+    this.render();
+    this.startLoop();
+  }
+
   destroy(): void {
     this.destroyed = true;
-    cancelAnimationFrame(this.raf);
+    this.stopLoop();
+    this.cancelSurfaceRelease();
     for (const fn of this.cleanup) fn();
     this.releaseBackings();
+    this.releaseWorldSurfaces();
   }
 
   setPlayerLook(look: LokaLook): void {
@@ -397,9 +482,8 @@ export class LokaEngine {
 
   setNpcHidden(id: string | null): void {
     this.hiddenNpcId = id;
-    if (!this.hidden) this.render();
+    if (!this.effectiveHidden) this.render();
   }
-
   popNpc(id: string): void {
     const npc = this.npcById.get(id);
     if (npc) this.pop(npc.x, npc.y - 8, ["#f2c14e", "#ffffff", "#16a39a"], 7);
@@ -466,27 +550,25 @@ export class LokaEngine {
   setHidden(hidden: boolean): void {
     if (hidden === this.hidden || this.destroyed) return;
     this.hidden = hidden;
-    cancelAnimationFrame(this.raf);
-    if (hidden) {
-      this.releaseBackings();
-      return;
-    }
-    this.resize();
-    this.render();
-    this.last = performance.now();
-    this.due = 0;
-    this.raf = requestAnimationFrame(this.loop);
+    this.syncVisibility();
   }
 
   setPaused(paused: boolean): void {
+    if (paused === this.paused) return;
     this.paused = paused;
     this.keys.clear();
     if (paused) {
       this.path = [];
       this.pending = null;
+      if (!this.effectiveHidden) this.render();
+      if (!this.fade) this.stopLoop();
+      return;
+    }
+    if (!this.effectiveHidden) {
+      this.render();
+      this.startLoop();
     }
   }
-
   setTime(time: TimeOfDay): void {
     this.timeTarget = time === "clock" ? clockTimeValue() : TIME_VALUE[time];
   }
@@ -546,7 +628,9 @@ export class LokaEngine {
     const at = (x: number, y: number): [number, number] => [ox + x * scale, oy + y * scale];
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(world.ground, ox, oy, world.w * T * scale, world.h * T * scale);
+    const surfaces = this.ensureWorldSurfaces();
+    if (!surfaces) return;
+    ctx.drawImage(surfaces.ground, ox, oy, world.w * T * scale, world.h * T * scale);
     const unit = Math.max(2, Math.round(canvas.width / 110));
     const dot = (x: number, y: number, r: number, fill: string, edge: string | null) => {
       const [px, py] = at(x, y);
@@ -670,8 +754,8 @@ export class LokaEngine {
       return;
     }
     this.fade = { t: 0, dur: 0.4, mid };
+    this.startLoop();
   }
-
   private resetMotion(): void {
     this.path = [];
     this.pending = null;
@@ -750,7 +834,7 @@ export class LokaEngine {
   }
 
   resize(): void {
-    if (this.hidden) {
+    if (this.effectiveHidden) {
       this.releaseBackings();
       return;
     }
@@ -838,15 +922,15 @@ export class LokaEngine {
     this.canvas.addEventListener("pointerdown", onPointerDown);
     this.canvas.addEventListener("pointermove", onPointerMove);
     const ro = new ResizeObserver(() => {
-      if (this.hidden) return;
+      if (this.effectiveHidden) return;
       const w = this.w;
       const h = this.h;
       this.resize();
-      if (!this.hidden && (w !== this.w || h !== this.h) && this.last > 0) this.render();
+      if (!this.effectiveHidden && (w !== this.w || h !== this.h) && this.last > 0) this.render();
     });
     ro.observe(this.canvas);
     const onTextScale = () => {
-      if (!this.hidden) this.resize();
+      if (!this.effectiveHidden) this.resize();
     };
     window.addEventListener(TEXT_SCALE_EVENT, onTextScale);
     this.cleanup.push(
@@ -1486,17 +1570,22 @@ export class LokaEngine {
   }
 
   private loop = (now: number) => {
-    this.raf = requestAnimationFrame(this.loop);
-    if (now < this.due - 1.5) return;
-    const gap = this.paused && !this.fade ? PAUSED_FRAME_MS : FRAME_MS;
-    this.due += gap;
-    if (this.due < now) this.due = now + gap;
+    this.raf = 0;
+    if (!this.shouldRun()) return;
+    if (now < this.due - 1.5) {
+      this.raf = requestAnimationFrame(this.loop);
+      return;
+    }
+    this.due += FRAME_MS;
+    if (this.due < now) this.due = now + FRAME_MS;
     const dt = Math.max(0, Math.min(0.05, (now - this.last) / 1000));
     this.last = now;
     this.update(dt);
     this.render();
+    if (this.shouldRun()) {
+      this.raf = requestAnimationFrame(this.loop);
+    }
   };
-
   private update(dt: number): void {
     this.t += dt;
     this.timeValue += (this.timeTarget - this.timeValue) * Math.min(1, dt * 1.6);
@@ -1913,9 +2002,11 @@ export class LokaEngine {
     this.offX = Math.round(this.w / 2 - this.cam.x * P);
     this.offY = Math.round(this.h / 2 - this.cam.y * P);
     ctx.setTransform(P, 0, 0, P, this.offX, this.offY);
-    ctx.drawImage(this.world.ground, 0, 0);
+    const surfaces = this.ensureWorldSurfaces();
+    if (!surfaces) return;
+    ctx.drawImage(surfaces.ground, 0, 0);
     if (this.world.fauna.water) {
-      const frames = this.world.waterFrames;
+      const frames = surfaces.waterFrames;
       const wf = this.opts.reducedMotion ? frames[0] : frames[Math.floor(this.t * 5) % frames.length];
       ctx.drawImage(wf, 0, this.world.waterTop * T);
       this.drawDucks();

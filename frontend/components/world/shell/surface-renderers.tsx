@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   SquareSplitHorizontal,
   Scroll,
+  Storefront,
   TerminalWindow,
   User as UserIcon,
   type Icon as PhosphorIcon,
@@ -74,6 +75,7 @@ import {
   WorkspaceSummary,
   YouPanel,
 } from "../lazy";
+import { MarketplacePanel } from "../marketplace-panel";
 import { AcademySheet } from "../loka-ui";
 import { HistoryPanel, openNotification, SessionTab } from "../panels";
 import { PlaceSheetView } from "../places-ui";
@@ -127,6 +129,7 @@ const VIEW_ICON: Record<string, PhosphorIcon> = {
   feeds: Rss,
   history: ClockCounterClockwise,
   changelog: MeaningIcon.whatsNew,
+  marketplace: Storefront,
 };
 
 function TerminalAutoStart({ start }: { start: () => void }) {
@@ -996,6 +999,15 @@ export function useSurfaceRenderers() {
           />
         );
       if (v === "changelog") return <ChangelogPanel key="view:changelog" pane onClose={closeThis} />;
+      if (v === "marketplace")
+        return (
+          <MarketplacePanel
+            key="view:marketplace"
+            pane
+            canWrite={canWrite}
+            onClose={closeThis}
+          />
+        );
       return null;
     }
     if (tab.kind === "session" && tab.id)
@@ -1190,6 +1202,7 @@ export function useSurfaceRenderers() {
       ...(canWrite ? [{ key: "view:history", group: "Views", label: "Session history", icon: <ClockCounterClockwise size={14} weight="bold" />, run: into(makeViewTab("history")) }] : []),
       ...(canRead ? [{ key: "view:academy", group: "Views", label: "Learn", icon: <GraduationCap size={14} weight="bold" />, run: into(makeViewTab("academy")) }] : []),
       ...(me ? [{ key: "view:settings", group: "Views", label: "Settings", icon: <GearSix size={14} weight="bold" />, run: into(makeViewTab("settings")) }] : []),
+      ...(canRead ? [{ key: "view:marketplace", group: "Views", label: "Marketplace", icon: <Storefront size={14} weight="bold" />, run: into(makeViewTab("marketplace")) }] : []),
       { key: "view:changelog", group: "Views", label: "What's new", icon: <MeaningIcon.whatsNew size={14} weight="bold" />, run: into(makeViewTab("changelog")) },
     ];
     const recent = nav.recentAgents.current.filter((id) => id !== mainId).map((id) => chatAgents.find((agent) => agent.id === id)).filter((agent): agent is WorldAgent => !!agent);

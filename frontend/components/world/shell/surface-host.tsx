@@ -22,6 +22,7 @@ import {
   WorkspaceSummary,
   YouPanel,
 } from "../lazy";
+import { MarketplacePanel } from "../marketplace-panel";
 import { AcademySheet, NpcTalkSheet, TravelSheet } from "../loka-ui";
 import { scrimMotion } from "../motion";
 import { HistoryPanel } from "../panels";
@@ -336,6 +337,8 @@ export const SurfaceHost = memo(function SurfaceHost() {
                               )
                             ) : nav.changelogOpen ? (
                               withSide(<ChangelogPanel onClose={nav.closeChangelog} />)
+                            ) : nav.marketplaceOpen ? (
+                              withSide(<MarketplacePanel canWrite={canWrite} onClose={nav.closeMarketplace} />)
                             ) : nav.loka?.kind === "academy" ? (
                               withSide(
                                 <AcademySheet

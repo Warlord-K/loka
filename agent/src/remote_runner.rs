@@ -1034,7 +1034,7 @@ async fn runner_loop(
     let listener = tokio::spawn(wake_stream(api.clone(), wake.clone(), nudge.clone()));
     let _listener = AbortOnDrop(listener);
     let _rpc_listener = api.http_api().cloned().map(|http| AbortOnDrop(rpc::spawn(http)));
-    let github_switch = Arc::new(std::sync::atomic::AtomicU8::new(github_feed::UNKNOWN));
+    let github_switch = github_feed::Switch::new();
     if let Some(http) = api.http_api().cloned() {
         github_feed::spawn(http, root.clone(), github_switch.clone());
     }
@@ -1147,7 +1147,7 @@ async fn runner_loop(
                     reported_shells = Some(shells_on);
                 }
                 if let Some(on) = polled.github_feed {
-                    github_switch.store(if on { github_feed::ON } else { github_feed::OFF }, Ordering::Relaxed);
+                    github_switch.set(on);
                 }
                 if let Some(on) = polled.screen {
                     crate::screen::set_allowed(&root, on);

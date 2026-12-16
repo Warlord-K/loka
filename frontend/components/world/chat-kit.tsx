@@ -4,10 +4,10 @@ import Glide from "./glide";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AnimatePresence, motion } from "motion/react";
-import { chipMotion, EASE_SNAP, MODAL_MOTION, SCRIM_MOTION } from "./motion";
+import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
+import { chipMotion, COLLAPSIBLE_CLOSE, COLLAPSIBLE_OPEN, EASE_SNAP, MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { createPortal } from "react-dom";
-import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUDownLeft, ArrowUp, ArrowUpRight, ArrowsOut, CaretDown, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowCounterClockwise, ArrowDown, ArrowUDownLeft, ArrowUp, ArrowUpRight, ArrowsOut, CaretDown, Check, Copy, File as FileIcon, FileArrowUp, GitPullRequest, ImageSquare, PaperPlaneRight, PencilSimple, Play, Plus, Scroll, Terminal, TerminalWindow, Trash, UploadSimple, X } from "@phosphor-icons/react";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { Keycap } from "./keycap";
 import { codeLabel, codeLanguage, highlightCode, type CodeSegment } from "./code-highlight";
@@ -21,7 +21,7 @@ import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./lo
 import { causeLabel, dayLabel, draftDecision, formatDateTime, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type PersistentSummary, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
 import { ChoiceList, ChoiceRow } from "./choice-row";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FIELD, FIELD_FOCUS_WITHIN, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
-import { CollapsibleSwap, MENU, ProgressBar, WSelect } from "./controls";
+import { MENU, ProgressBar, WSelect, TextArea } from "./controls";
 import { CliPicker, EffortControl, FastToggle, ModelPicker, ResetOverridesButton, cliModelsFor, useAgentEfforts, useBackendCatalog, useOmpAgentModels } from "./runtime-controls";
 import { ExternalLink } from "./external-link";
 import { GitHubMark } from "../brand-marks";
@@ -30,7 +30,7 @@ import { textOf } from "./message-links";
 import { LinkedText, ReviewDiff } from "./review-draft";
 import { allowedEmbedUrl, embedFromHref, EmbedView, LinkPreview, linkEmbeds, useChannelNames } from "./embeds";
 import { headingSlug } from "@/lib/reports";
-import { isMedia, MediaGrid, mediaUrl, UploadMedia, ZoomImage } from "./media-view";
+import { dropLocalMedia, isLocalMedia, isMedia, keepLocalMedia, Lightbox, MediaGrid, mediaUrl, UploadMedia, ZoomImage } from "./media-view";
 import { PreviewVideo } from "./video-player";
 import { modelName } from "@/lib/model-names";
 import { RunCommandContext, TerminalTargetContext, openInTerminal, terminalShown, useAppRunner, useOwnDevices } from "./run-command";
@@ -1751,19 +1751,136 @@ export function AskChoices({
               if (text) onAnswer(text);
             }}
           >
-            <textarea
+            <TextArea
+              minRows={2}
+              maxRows={6}
               autoFocus={replying}
-              rows={2}
               value={reply}
               onChange={(event) => setReply(event.target.value)}
               placeholder="Write your reply..."
               aria-label="Your answer"
-              className={cn(INPUT, "min-w-0 resize-none")}
+              className={cn(INPUT, "min-w-0")}
             />
             <button type="submit" disabled={!reply.trim()} className={BTN_PRIMARY_SM}>Send</button>
           </motion.form>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+function selectionWithin(node: HTMLElement): [number, number] | null {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !node.contains(sel.anchorNode) || !node.contains(sel.focusNode)) return null;
+  const offset = (container: Node, at: number) => {
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(container, at);
+    return range.toString().length;
+  };
+  const a = offset(sel.anchorNode as Node, sel.anchorOffset);
+  const b = offset(sel.focusNode as Node, sel.focusOffset);
+  return [Math.min(a, b), Math.max(a, b)];
+}
+
+const DRAFT_TEXT = "text-w-sm leading-relaxed whitespace-pre-wrap wrap-break-word";
+
+function DraftText({
+  value,
+  label,
+  editing,
+  editable,
+  clamped,
+  onChange,
+  onEdit,
+  onDone,
+}: {
+  value: string;
+  label: string;
+  editing: boolean;
+  editable: boolean;
+  clamped: boolean;
+  onChange: (value: string) => void;
+  onEdit: () => void;
+  onDone: () => void;
+}) {
+  const reduced = useReducedMotion();
+  const [scope, animate] = useAnimate<HTMLDivElement>();
+  const viewRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<[number, number] | null>(null);
+  const lastHeight = useRef<number | null>(null);
+  const shape = `${editing}:${clamped}`;
+  const lastShape = useRef(shape);
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    if (!editing || !field) return;
+    const [from, to] = caret.current ?? [field.value.length, field.value.length];
+    caret.current = null;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(from, to);
+  }, [editing]);
+  useLayoutEffect(() => {
+    const outer = scope.current;
+    if (!outer) return;
+    const toH = outer.scrollHeight;
+    const fromH = lastHeight.current;
+    const changed = lastShape.current !== shape;
+    lastShape.current = shape;
+    lastHeight.current = toH;
+    if (!changed || reduced || fromH === null || Math.abs(fromH - toH) < 1) return;
+    outer.style.overflow = "hidden";
+    const run = animate(outer, { height: [fromH, toH] }, toH > fromH ? COLLAPSIBLE_OPEN : COLLAPSIBLE_CLOSE);
+    void run.then(() => {
+      outer.style.height = "";
+      outer.style.overflow = "";
+    });
+    return () => run.stop();
+  });
+  const begin = () => {
+    if (!editable || editing) return;
+    const view = viewRef.current;
+    const picked = view ? selectionWithin(view) : null;
+    caret.current = picked && view?.textContent === value ? picked : null;
+    onEdit();
+  };
+  return (
+    <div ref={scope}>
+      <div
+        ref={viewRef}
+        onDoubleClick={editing ? undefined : begin}
+        title={editable && !editing ? "Double click to edit" : undefined}
+        className={cn(
+          "-mx-1.5 rounded-md px-1.5 py-0.5 transition-[background-color,box-shadow] duration-150 ease-w-out motion-reduce:transition-none",
+          editing
+            ? "bg-w-card shadow-[inset_0_0_0_1px_rgb(var(--w-teal)/0.55),0_0_0_3px_rgb(var(--w-teal)/0.14)]"
+            : editable && "cursor-text hover:bg-w-sand/35",
+        )}
+      >
+        {editing ? (
+          <div className={cn("grid *:col-start-1 *:row-start-1", DRAFT_TEXT)}>
+            <span aria-hidden className="invisible">{`${value} `}</span>
+            <textarea
+              ref={fieldRef}
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              onBlur={onDone}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDone();
+                }
+              }}
+              aria-label={label}
+              spellCheck
+              className={cn("m-0 block h-full w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-inherit caret-w-teal outline-hidden", DRAFT_TEXT)}
+            />
+          </div>
+        ) : (
+          <LinkedText text={value} className={cn("text-w-sm leading-relaxed", clamped && "line-clamp-6")} />
+        )}
+      </div>
     </div>
   );
 }
@@ -1803,7 +1920,6 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
   return (
     <div className="mt-2.5 overflow-hidden rounded-lg border border-w-line2 bg-w-field">
       {drafts.map((d, i) => {
-        const edited = picks[i].body.trim() !== d.body.trim();
         const skipped = !picks[i].approved;
         return (
           <section key={i} aria-label={d.path ? `Review comment ${i + 1}` : `Draft ${i + 1}`} className={cn(i > 0 && "border-t border-w-line2")}>
@@ -1813,7 +1929,6 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
                 {d.to ? <> <span className="text-w-faint">to</span> {d.to}</> : null}
                 {d.subject ? <span className="hidden @md:inline"> · {d.subject}</span> : null}
               </span>
-              {edited && !sent && <span className="shrink-0 px-1 text-w-2xs font-semibold text-w-warn">Edited</span>}
               {sent && <span className={cn("shrink-0 px-1 text-w-2xs font-semibold", skipped ? "text-w-muted" : "text-w-ok")}>{skipped ? "Skipped" : review ? "Posted" : "Sent"}</span>}
               <CopyButton text={picks[i].body} label={d.path ? "Copy comment" : "Copy draft"} className={cn(CODE_ICON, "p-0! opacity-100!")} />
               {!locked && (
@@ -1822,11 +1937,18 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
                     type="button"
                     aria-label={editing === i ? `Done editing draft ${i + 1}` : `Edit draft ${i + 1}`}
                     aria-pressed={editing === i}
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setEditing(editing === i ? null : i)}
                     className={cn(ghost, editing === i ? "bg-w-sand text-w-strong" : "text-w-text2 hover:bg-w-sand hover:text-w-strong")}
                   >
-                    {editing === i ? <Check size={12} weight="bold" /> : <PencilSimple size={12} weight="bold" />}
-                    {editing === i ? "Done" : "Edit"}
+                    <span className="grid *:col-start-1 *:row-start-1">
+                      <PencilSimple size={12} weight="bold" className={cn("transition-[opacity,scale] duration-150 ease-w-out motion-reduce:transition-none", editing === i && "scale-75 opacity-0")} />
+                      <Check size={12} weight="bold" className={cn("transition-[opacity,scale] duration-150 ease-w-out motion-reduce:transition-none", editing !== i && "scale-75 opacity-0")} />
+                    </span>
+                    <span aria-hidden className="grid text-left *:col-start-1 *:row-start-1">
+                      <span className={cn("transition-opacity duration-150", editing === i && "opacity-0")}>Edit</span>
+                      <span className={cn("transition-opacity duration-150", editing !== i && "opacity-0")}>Done</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1844,31 +1966,27 @@ export function DraftQueue({ drafts, answered, onAnswer }: { drafts: Draft[]; an
               {d.path && <ReviewDiff draft={d} />}
               <div>
                 {d.path && <p className="mb-1 text-w-2xs font-semibold text-w-muted">Comment</p>}
-                <CollapsibleSwap activeKey={editing === i && !locked ? "edit" : "view"}>
-                  {editing === i && !locked ? (
-                    <textarea
-                      className="min-h-24 w-full resize-y rounded-md border border-w-line2 bg-w-card p-2 text-w-sm leading-relaxed outline-hidden focus:border-w-teal focus:ring-2 focus:ring-w-teal/30"
-                      value={picks[i].body}
-                      onChange={(e) => set(i, { body: e.target.value })}
-                      aria-label={`Draft ${i + 1} text`}
-                    />
-                  ) : (
-                    <div>
-                      <LinkedText text={picks[i].body} className={cn("text-w-sm leading-relaxed", draftLong(picks[i].body) && !unfolded.includes(i) && "line-clamp-6")} />
-                      {draftLong(picks[i].body) && (
-                        <button
-                          type="button"
-                          aria-expanded={unfolded.includes(i)}
-                          onClick={() => setUnfolded((all) => (all.includes(i) ? all.filter((j) => j !== i) : [...all, i]))}
-                          className={cn(ghost, "-ml-2 mt-1 text-w-muted hover:bg-w-sand hover:text-w-strong")}
-                        >
-                          <CaretDown size={12} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", unfolded.includes(i) && "rotate-180")} />
-                          {unfolded.includes(i) ? "Show less" : "Show all"}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </CollapsibleSwap>
+                <DraftText
+                  value={picks[i].body}
+                  label={d.path ? `Comment ${i + 1} text` : `Draft ${i + 1} text`}
+                  editing={editing === i && !locked}
+                  editable={!locked && !sending}
+                  clamped={draftLong(picks[i].body) && !unfolded.includes(i) && editing !== i}
+                  onChange={(body) => set(i, { body })}
+                  onEdit={() => setEditing(i)}
+                  onDone={() => setEditing((cur) => (cur === i ? null : cur))}
+                />
+                {draftLong(picks[i].body) && editing !== i && (
+                  <button
+                    type="button"
+                    aria-expanded={unfolded.includes(i)}
+                    onClick={() => setUnfolded((all) => (all.includes(i) ? all.filter((j) => j !== i) : [...all, i]))}
+                    className={cn(ghost, "-ml-2 mt-1 text-w-muted hover:bg-w-sand hover:text-w-strong")}
+                  >
+                    <CaretDown size={12} weight="bold" className={cn("transition-transform duration-200 ease-w-out motion-reduce:transition-none", unfolded.includes(i) && "rotate-180")} />
+                    {unfolded.includes(i) ? "Show less" : "Show all"}
+                  </button>
+                )}
               </div>
             </div>
           </section>
@@ -1954,6 +2072,16 @@ function QuestResult({ value, label }: { value: string; label: string }) {
   );
 }
 
+function previewText(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, "")
+    .replace(/[*_`~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function QuestDecisionSummary({ taskId, handles }: { taskId: string; handles: Map<string, WorldAgent> }) {
   const quests = useLiveQuests();
   const quest = quests?.find((q) => q.id === taskId);
@@ -1981,6 +2109,7 @@ export function QuestCard({
   onOpenSession,
   live,
   fullWidth = false,
+  roomTaskId,
 }: {
   meta: MessageMeta;
   body: string;
@@ -1989,6 +2118,7 @@ export function QuestCard({
   onOpenSession?: (sessionId: string) => void;
   live?: React.ReactNode;
   fullWidth?: boolean;
+  roomTaskId?: string;
 }) {
   const quests = useLiveQuests();
   const taskId = typeof meta.task_id === "string" ? meta.task_id : null;
@@ -2030,7 +2160,10 @@ export function QuestCard({
   const displayBody = prUrl
     ? rawDisplayBody.split("\n").filter((line) => line.trim() !== prUrl).join("\n").trim()
     : rawDisplayBody;
-  const hasActions = Boolean(prUrl || (meta.session_id && onOpenSession) || meta.session_id);
+  const preview = displayBody ? previewText(displayBody) : "";
+  const showRoomLink = Boolean(taskId && taskId !== roomTaskId);
+  const showSessionLink = Boolean(!taskId && meta.session_id && onOpenSession);
+  const hasActions = Boolean(prUrl || showRoomLink || showSessionLink || meta.session_id);
   const HeadTag = taskId ? "button" : "div";
   const openTask = () => window.dispatchEvent(new CustomEvent("world:open-quest", { detail: { taskId, agentId: null } }));
   const badgeStatus = stage
@@ -2044,7 +2177,7 @@ export function QuestCard({
           : "done";
   const progressPct = progress ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : null;
   return (
-    <div className={cn("@container/task-card w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card", !fullWidth && "max-w-[min(100%,32rem)]")}>
+    <div className={cn("@container/task-card w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card", fullWidth ? "max-w-[min(100%,40rem)]" : "max-w-[min(100%,32rem)]")}>
       <div className="px-3.5 py-2.5">
         <HeadTag
           {...(taskId ? { type: "button" as const, onClick: openTask, "aria-label": `Open task room: ${liveQuest?.title ?? meta.title ?? "task"}` } : {})}
@@ -2067,6 +2200,7 @@ export function QuestCard({
           {taskId && <ArrowUpRight size={12} weight="bold" aria-hidden className={EMBED_ARROW_CLASS} />}
         </span>
         {(liveQuest?.title ?? meta.title) && <span className="mt-1.5 block text-w-sm font-semibold leading-snug text-w-strong group-hover/embed:text-w-link">{liveQuest?.title ?? meta.title}</span>}
+        {preview && <span className="mt-1 line-clamp-2 text-w-xs leading-relaxed text-w-text2">{preview}</span>}
         {progressPct !== null && (
           <ProgressBar value={progress?.done ?? 0} max={progress?.total ?? 100} steps={progress?.total} size="sm" fill="bg-w-ok" label="Task progress" valueText={progress ? `${progress.done} of ${progress.total}` : undefined} className="mt-2" />
         )}
@@ -2074,7 +2208,7 @@ export function QuestCard({
         {meta.verdict && <p className="mt-1 text-w-2xs font-semibold text-w-text2">Reviewer: {meta.verdict}</p>}
         {started && !displayBody && !live && !progress && (
           <p className="mt-1 text-w-xs text-w-text2">
-            {taskId ? "Work started." : "Work started. Open the session to follow along."}
+            Work started.
           </p>
         )}
         {activeMilestone && !liveDone && (
@@ -2092,7 +2226,6 @@ export function QuestCard({
           </button>
         )}
         {live}
-        {displayBody && <RichText text={displayBody} handles={handles} onOpenAgent={onOpenAgent} className="mt-1 text-w-sm text-w-text" />}
         {results.length > 0 && (
           <details className="group/results mt-2 border-t border-w-line pt-1.5">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-[0.25rem] px-1 py-1 text-w-xs font-semibold text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong [&::-webkit-details-marker]:hidden">
@@ -2117,16 +2250,22 @@ export function QuestCard({
       {hasActions && (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-w-line bg-w-paper/45 px-3.5 py-2">
           {prUrl && <PrChip url={prUrl} />}
-          {meta.session_id && onOpenSession && (
-            <button type="button" onClick={() => onOpenSession(meta.session_id as string)} className={cn(BTN_SECONDARY_SM, "border-w-sky/45 [&_svg]:text-w-sky")}>
-              <TerminalWindow size={12} weight="bold" aria-hidden />
+          {showRoomLink && (
+            <button type="button" onClick={openTask} className={BTN_SECONDARY_SM}>
+              <Scroll size={14} weight="duotone" aria-hidden className="shrink-0 text-w-link" />
+              Open task room
+            </button>
+          )}
+          {showSessionLink && (
+            <button type="button" onClick={() => onOpenSession?.(meta.session_id as string)} className={BTN_SECONDARY_SM}>
+              <TerminalWindow size={14} weight="duotone" aria-hidden className="shrink-0 text-w-text2" />
               {started ? "Open session" : "View session"}
             </button>
           )}
           {meta.session_id && (
             <OpenWorkshop
               detail={{ sessionId: meta.session_id as string, taskId: (meta.task_id as string | undefined) ?? null, diff: reviewable }}
-              label={reviewable ? "Review changes" : "Folder"}
+              label={reviewable ? "Review changes" : "Open folder"}
             />
           )}
         </div>
@@ -2185,7 +2324,11 @@ export function useAttachments() {
         },
         ctrl.signal,
       )
-      .then((attachment) => patch(key, { attachment, progress: 1 }))
+      .then((attachment) => {
+        const preview = pendingRef.current.find((x) => x.key === key)?.preview;
+        if (preview) keepLocalMedia(attachment, preview);
+        patch(key, { attachment, progress: 1 });
+      })
       .catch((e: Error) => {
         if (e.name === "AbortError") return;
         patch(key, { failed: true, error: e.message === "Too large" ? "Over 10 MB" : "Upload failed" });
@@ -2213,7 +2356,11 @@ export function useAttachments() {
   useEffect(
     () => () => {
       aborts.current.forEach((c) => c.abort());
-      pendingRef.current.forEach((p) => p.preview && URL.revokeObjectURL(p.preview));
+      pendingRef.current.forEach((p) => {
+        if (!p.preview) return;
+        if (p.attachment && isLocalMedia(p.attachment.id, p.preview)) dropLocalMedia(p.attachment.id);
+        else URL.revokeObjectURL(p.preview);
+      });
     },
     [],
   );
@@ -2270,21 +2417,25 @@ export function useAttachments() {
     patch(key, { failed: false, error: null, progress: 0 });
     start(key, file);
   };
-  const forget = (p: Pending) => {
+  const forget = (p: Pending, discard = false) => {
     aborts.current.get(p.key)?.abort();
     aborts.current.delete(p.key);
     sources.current.delete(p.key);
-    if (p.preview) window.setTimeout(() => URL.revokeObjectURL(p.preview as string), 400);
+    if (!p.preview) return;
+    const preview = p.preview;
+    const kept = p.attachment ? isLocalMedia(p.attachment.id, preview) : false;
+    if (kept && !discard) return;
+    window.setTimeout(() => (kept && p.attachment ? dropLocalMedia(p.attachment.id) : URL.revokeObjectURL(preview)), 400);
   };
   const remove = (key: string) =>
     setPending((p) => {
       const gone = p.find((x) => x.key === key);
-      if (gone) forget(gone);
+      if (gone) forget(gone, true);
       return p.filter((x) => x.key !== key);
     });
   const clear = () =>
     setPending((p) => {
-      p.forEach(forget);
+      p.forEach((x) => forget(x));
       return [];
     });
   const ready = pending.filter((p) => p.attachment).map((p) => (p.attachment as Attachment).id);
@@ -2474,7 +2625,7 @@ function extensionOf(name: string): string {
   return dot > 0 && name.length - dot <= 6 ? name.slice(dot + 1).toUpperCase() : "FILE";
 }
 
-function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => void; onRetry?: () => void }) {
+function PendingTile({ p, onRemove, onRetry, onOpen }: { p: Pending; onRemove: () => void; onRetry?: () => void; onOpen?: () => void }) {
   const busy = !p.attachment && !p.failed;
   const done = !!p.attachment;
   const canRetry = p.failed && p.error !== "Over 10 MB" && p.error !== "Over 24 MB total" && onRetry;
@@ -2499,7 +2650,8 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
           ) : (
             <img src={p.preview} alt="" className="block max-h-16 w-auto max-w-full object-contain" />
           )}
-          <span className={cn("absolute inset-0 grid place-items-center bg-w-ink/45 transition-opacity duration-300 ease-w-out", busy ? "opacity-100" : "opacity-0")}>
+          {onOpen && <button type="button" data-media-origin onClick={onOpen} aria-label={`View ${p.name}`} title="View full screen" className="absolute inset-0 cursor-zoom-in rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-w-teal" />}
+          <span className={cn("pointer-events-none absolute inset-0 grid place-items-center bg-w-ink/45 transition-opacity duration-300 ease-w-out", busy ? "opacity-100" : "opacity-0")}>
             <ProgressRing value={p.progress} />
           </span>
           {p.failed && (
@@ -2545,37 +2697,57 @@ function PendingTile({ p, onRemove, onRetry }: { p: Pending; onRemove: () => voi
   );
 }
 
+const STRIP_SPRING = { type: "spring" as const, bounce: 0, visualDuration: 0.28 };
+
 export function PendingStrip({ pending, onRemove, onRetry, notice }: { pending: Pending[]; onRemove: (key: string) => void; onRetry?: (key: string) => void; notice?: string | null }) {
   const open = pending.length > 0 || !!notice;
+  const body = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  const [viewing, setViewing] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const measure = () => setHeight(el.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const media = pending.flatMap((p) => (p.preview ? [{ key: p.key, item: { id: p.key, mime: p.mime, name: p.name, url: p.preview } as Attachment }] : []));
+  const shown = viewing !== null && viewing < media.length ? viewing : null;
   return (
-    <AnimatePresence initial={false}>
-      {open && (
-        <motion.div
-          key="strip"
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: "auto", opacity: 1, transition: { type: "spring", bounce: 0, visualDuration: 0.24 } }}
-          exit={{ height: 0, opacity: 0, transition: { duration: 0.16, ease: EASE_SNAP } }}
-          className="overflow-hidden"
-        >
-          <div className="flex flex-wrap items-center gap-2.5 px-3 pb-0.5 pt-3.5">
+    <>
+      <motion.div
+        initial={false}
+        animate={{ height: open ? height : 0, opacity: open ? 1 : 0 }}
+        transition={{ height: STRIP_SPRING, opacity: open ? { duration: 0.18, ease: "linear" } : { duration: 0.2, delay: 0.06, ease: "linear" } }}
+        aria-hidden={!open}
+        className="overflow-hidden"
+      >
+        <div ref={body}>
+          <div className={cn("flex flex-wrap items-center gap-2.5 px-3", open && "pb-0.5 pt-3.5")}>
             <AnimatePresence initial={false} mode="popLayout">
-              {pending.map((p) => (
-                <motion.span key={p.key} layout="position" {...TILE_MOTION} className="block">
-                  <PendingTile p={p} onRemove={() => onRemove(p.key)} onRetry={onRetry ? () => onRetry(p.key) : undefined} />
-                </motion.span>
-              ))}
+              {pending.map((p) => {
+                const at = media.findIndex((m) => m.key === p.key);
+                return (
+                  <motion.span key={p.key} layout="position" {...TILE_MOTION} className="block">
+                    <PendingTile p={p} onRemove={() => onRemove(p.key)} onRetry={onRetry ? () => onRetry(p.key) : undefined} onOpen={at >= 0 ? () => setViewing(at) : undefined} />
+                  </motion.span>
+                );
+              })}
             </AnimatePresence>
           </div>
           <AnimatePresence initial={false}>
             {notice && (
-              <motion.p key={notice} role="status" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} className="px-3 pt-1.5 text-w-xs text-w-warn">
+              <motion.p key={notice} role="status" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="px-3 pt-1.5 text-w-xs text-w-warn">
                 {notice}
               </motion.p>
             )}
           </AnimatePresence>
-        </motion.div>
-      )}
-    </AnimatePresence>
+        </div>
+      </motion.div>
+      <AnimatePresence>{shown !== null && <Lightbox key="pending" items={media.map((m) => m.item)} start={shown} onClose={() => setViewing(null)} />}</AnimatePresence>
+    </>
   );
 }
 

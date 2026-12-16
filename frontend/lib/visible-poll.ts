@@ -1,21 +1,58 @@
+import { isAppVisible, subscribeAppVisibility } from "./app-visibility.ts";
+
 export function pollWhileVisible(load: () => void, everyMs: number): () => void {
   let last = Date.now();
-  const run = () => {
-    last = Date.now();
-    load();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
   };
-  const tick = () => {
-    if (document.visibilityState === "visible" && Date.now() - last >= everyMs - 1000) run();
+
+  const schedule = (delayMs: number) => {
+    clearTimer();
+    if (stopped || !isAppVisible()) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped || !isAppVisible()) return;
+      if (Date.now() - last >= everyMs - 1000) {
+        last = Date.now();
+        load();
+      }
+      schedule(everyMs);
+    }, Math.max(0, delayMs));
   };
-  const onVisible = () => {
-    if (document.visibilityState === "visible" && Date.now() - last >= Math.min(everyMs, 10_000)) run();
+
+  const onVisibleOrFocus = () => {
+    if (stopped) return;
+    if (!isAppVisible()) {
+      clearTimer();
+      return;
+    }
+    const elapsed = Date.now() - last;
+    if (elapsed >= Math.min(everyMs, 10_000)) {
+      last = Date.now();
+      load();
+      schedule(everyMs);
+    } else if (timer === null) {
+      schedule(everyMs - elapsed);
+    }
   };
-  const id = window.setInterval(tick, everyMs);
-  document.addEventListener("visibilitychange", onVisible);
-  window.addEventListener("focus", onVisible);
+
+  if (isAppVisible()) schedule(everyMs);
+  const unsubscribe = subscribeAppVisibility(onVisibleOrFocus);
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", onVisibleOrFocus);
+  }
   return () => {
-    window.clearInterval(id);
-    document.removeEventListener("visibilitychange", onVisible);
-    window.removeEventListener("focus", onVisible);
+    stopped = true;
+    clearTimer();
+    unsubscribe();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", onVisibleOrFocus);
+    }
   };
 }

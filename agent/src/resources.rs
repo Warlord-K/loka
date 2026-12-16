@@ -31,23 +31,33 @@ impl Budget {
 
     pub fn for_machine(cpus: usize, memory_mb: u64) -> Self {
         let usable = memory_mb.saturating_sub(RESERVED_MB);
-        let warm_sessions = (usable * 3 / 10 / WARM_SESSION_MB).clamp(1, 48) as usize;
+        let mem_chats = (usable * 3 / 10 / WARM_SESSION_MB).clamp(1, 24) as usize;
         let work_slots = (cpus / 2).min((usable * 4 / 10 / WORK_RUN_MB) as usize).clamp(1, 12);
-        let chat_slots = warm_sessions.min(cpus.max(1) * 2).clamp(1, 24);
+        let chat_slots = mem_chats.min(cpus.max(1) * 2).clamp(1, 24);
+        let warm_cap = if memory_mb <= 18_432 {
+            4
+        } else if memory_mb <= 36_864 {
+            6
+        } else {
+            8
+        };
+        let warm_sessions = mem_chats.min(warm_cap);
         Self { cpus, memory_mb, chat_slots, work_slots, warm_sessions }
     }
 
-    fn with_overrides(mut self) -> Self {
-        let read = |key: &str| std::env::var(key).ok().and_then(|v| v.trim().parse::<usize>().ok());
+    fn with_overrides(self) -> Self {
+        self.with_overrides_from(|key| std::env::var(key).ok().and_then(|v| v.trim().parse::<usize>().ok()))
+    }
+
+    fn with_overrides_from(mut self, read: impl Fn(&str) -> Option<usize>) -> Self {
         if let Some(n) = read("WORLD_INBOX_CONCURRENCY").filter(|n| *n > 0) {
             self.chat_slots = n;
         }
         if let Some(n) = read("WORLD_RUN_CONCURRENCY").filter(|n| *n > 0) {
             self.work_slots = n;
         }
-        match read("WORLD_WARM_SESSIONS") {
-            Some(n) => self.warm_sessions = n,
-            None => self.warm_sessions = self.warm_sessions.max(self.chat_slots),
+        if let Some(n) = read("WORLD_WARM_SESSIONS") {
+            self.warm_sessions = n;
         }
         self
     }
@@ -111,7 +121,7 @@ mod tests {
     #[test]
     fn eight_gigabyte_server_handles_many_simple_agents() {
         let b = Budget::for_machine(4, 8192);
-        assert_eq!(b.warm_sessions, 10);
+        assert_eq!(b.warm_sessions, 4);
         assert_eq!(b.chat_slots, 8);
         assert_eq!(b.work_slots, 2);
     }
@@ -119,8 +129,33 @@ mod tests {
     #[test]
     fn laptop_keeps_room_for_the_person_using_it() {
         let b = Budget::for_machine(11, 18432);
-        assert_eq!(b.warm_sessions, 24);
+        assert_eq!(b.warm_sessions, 4);
         assert_eq!(b.chat_slots, 22);
         assert_eq!(b.work_slots, 4);
+
+        let mid = Budget::for_machine(12, 36864);
+        assert_eq!(mid.warm_sessions, 6);
+
+        let big = Budget::for_machine(16, 65536);
+        assert_eq!(big.warm_sessions, 8);
+    }
+
+    #[test]
+    fn warm_sessions_override_is_honored_without_chat_slots_inflating_default() {
+        let base = Budget::for_machine(11, 18432).with_overrides_from(|_| None);
+        assert_eq!(base.warm_sessions, 4);
+        assert_eq!(base.chat_slots, 22);
+
+        let explicit = Budget::for_machine(11, 18432).with_overrides_from(|key| match key {
+            "WORLD_WARM_SESSIONS" => Some(12),
+            _ => None,
+        });
+        assert_eq!(explicit.warm_sessions, 12);
+
+        let disabled = Budget::for_machine(11, 18432).with_overrides_from(|key| match key {
+            "WORLD_WARM_SESSIONS" => Some(0),
+            _ => None,
+        });
+        assert_eq!(disabled.warm_sessions, 0);
     }
 }

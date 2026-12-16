@@ -10,7 +10,7 @@ import { Switch } from "./settings-shell";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
 import { Shimmer } from "./shimmer";
 import { ProgressCircle } from "./context-control";
-import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
+import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_TOP, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
 
 const LATER_KEY = "world.update.later";
 const VERSION_KEY = "world.update.version";
@@ -330,7 +330,8 @@ export function UpdateCard() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="pointer-events-none fixed inset-x-0 top-[max(0.625rem,env(safe-area-inset-top))] z-98 flex justify-center px-3 sm:px-4">
+      <div className={cn("pointer-events-none fixed inset-x-0 z-98 flex justify-center px-3 sm:px-4", TOAST_TOP)}>
+        {show && <span hidden data-over-search="" />}
         <AnimatePresence>
           {show && (
             <UpdateCardFrame

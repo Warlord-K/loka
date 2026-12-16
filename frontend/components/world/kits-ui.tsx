@@ -17,6 +17,7 @@ import {
   Package,
   Robot,
   ShareNetwork,
+  PaperPlaneTilt,
   ShieldWarning,
   Terminal,
   Trash,
@@ -27,6 +28,7 @@ import {
   isLocalKitUrl,
   KitApiError,
   kitsApi,
+  marketplaceApi,
   OPEN_KIT_EVENT,
   openKitInstall,
   parseKitSnapshot,
@@ -34,12 +36,16 @@ import {
   type KitScanReport,
   type PublicKitPreview,
   type PublishedKit,
+  type ResolvedKitPreview,
 } from "@/lib/kits";
+import { SubmitMarketplaceDialog } from "./marketplace-panel";
 import { qk } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
-import { BTN_DANGER_GHOST, BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, INPUT, ITEM_CARD, MODAL, SCRIM } from "./styles";
+import { BTN_DANGER_GHOST, BTN_GHOST, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, INPUT, ITEM_CARD, MODAL, SCRIM } from "./styles";
 import { Shimmer } from "./shimmer";
 import { EmptyState } from "./settings-shell";
+import { TextArea, Checkbox } from "./controls";
+import { SOLO } from "@/lib/edition";
 function ShareKitDialogBody({
   kind,
   sourceId,
@@ -179,9 +185,9 @@ function ShareKitDialogBody({
             </label>
             <label className="block space-y-1">
               <span className="text-w-xs font-semibold text-w-strong">Summary</span>
-              <textarea
-                className={cn(INPUT, "w-full resize-none")}
-                rows={3}
+              <TextArea
+                minRows={3}
+                className={cn(INPUT, "w-full")}
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
                 placeholder="What this setup helps with"
@@ -350,10 +356,22 @@ export function SharedKitsSection() {
       setError(err instanceof Error ? err.message : "Could not revoke that setup.");
     }
   };
-
+  const [submittingKit, setSubmittingKit] = useState<PublishedKit | null>(null);
   const [installLink, setInstallLink] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [fileSnapshot, setFileSnapshot] = useState<PublicKitPreview | null>(null);
+
+  const withdrawMarketplace = async (kit: PublishedKit) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await marketplaceApi.withdraw(kit.id);
+      queryClient.setQueryData<PublishedKit[]>(qk.sharedKits(), (prev) => prev?.map((x) => (x.id === kit.id ? updated : x)));
+      setNotice(`Withdrew ${updated.title} from the public Marketplace.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not withdraw from Marketplace.");
+    }
+  };
 
   const submitInstallLink = (e: React.FormEvent) => {
     e.preventDefault();
@@ -443,8 +461,17 @@ export function SharedKitsSection() {
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-w-sm font-semibold text-w-strong">{kit.title}</span>
                       <span className="text-w-2xs font-medium text-w-muted">
-                        {kit.kind === "team" ? "Team setup" : "Agent setup"} · v{kit.version} · {kit.install_count} {kit.install_count === 1 ? "install" : "installs"}
+                        {kit.kind === "team" ? "Team setup" : kit.kind === "skill" ? "Skill setup" : "Agent setup"} · v{kit.version} · {kit.install_count} {kit.install_count === 1 ? "install" : "installs"}
                       </span>
+                      {kit.marketplace_status && kit.marketplace_status !== "unlisted" && (
+                        <span className="rounded border border-w-line bg-w-sand/70 px-1.5 py-0.5 text-w-2xs font-semibold text-w-strong">
+                          {kit.marketplace_status === "pending_review"
+                            ? "Pending review"
+                            : kit.marketplace_status === "approved"
+                              ? "In Marketplace"
+                              : "Rejected"}
+                        </span>
+                      )}
                       {revoked && <span className="text-w-2xs font-semibold text-w-danger">Revoked</span>}
                       {!revoked && localOnly && <span className="text-w-2xs font-medium text-w-muted">Local link only</span>}
                     </div>
@@ -454,6 +481,17 @@ export function SharedKitsSection() {
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                     {!revoked && (
                       <>
+                        {!SOLO && (kit.marketplace_status === "unlisted" || kit.marketplace_status === "rejected" || !kit.marketplace_status) && (
+                          <button type="button" onClick={() => setSubmittingKit(kit)} className={BTN_PRIMARY_SM}>
+                            <PaperPlaneTilt size={13} weight="bold" />
+                            Submit to Marketplace
+                          </button>
+                        )}
+                        {!SOLO && (kit.marketplace_status === "pending_review" || kit.marketplace_status === "approved") && (
+                          <button type="button" onClick={() => void withdrawMarketplace(kit)} className={BTN_SECONDARY_SM}>
+                            Withdraw
+                          </button>
+                        )}
                         <button type="button" onClick={() => void copy(kit)} className={BTN_SECONDARY_SM}>
                           {copiedId === kit.id ? <Check size={14} weight="bold" /> : <Copy size={14} weight="bold" />}
                           {copiedId === kit.id ? "Copied" : "Copy link"}
@@ -471,7 +509,7 @@ export function SharedKitsSection() {
                           onClick={() => void republish(kit)}
                           disabled={busyId === kit.id}
                           className={BTN_GHOST}
-                          title="Update frozen snapshot from current agent or team"
+                          title="Update frozen snapshot from current agent, team, or skill"
                         >
                           <ArrowsClockwise size={14} weight="bold" />
                           {busyId === kit.id ? <Shimmer>Updating</Shimmer> : "Update"}
@@ -495,6 +533,18 @@ export function SharedKitsSection() {
           onClose={() => setFileSnapshot(null)}
           onInstalled={() => {
             void queryClient.invalidateQueries({ queryKey: qk.worldRoot() });
+          }}
+        />
+      )}
+      {submittingKit && (
+        <SubmitMarketplaceDialog
+          kit={submittingKit}
+          onClose={() => setSubmittingKit(null)}
+          onSubmitted={(updated) => {
+            queryClient.setQueryData<PublishedKit[]>(qk.sharedKits(), (prev) =>
+              prev ? prev.map((x) => (x.id === updated.id ? updated : x)) : [updated],
+            );
+            setNotice(`Submitted ${updated.title} to the Marketplace review queue.`);
           }}
         />
       )}
@@ -821,12 +871,11 @@ export function InstallKitModal({
                       </ul>
                     )}
                     <label className="mt-2 flex cursor-pointer items-start gap-2 pt-1 text-w-xs font-medium text-w-strong">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={trusted}
                         onChange={(e) => setTrusted(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-w-ink accent-w-teal"
-                      />
+                        className="mt-0.5"
+ />
                       <span>I reviewed these exact commands and URLs and trust this setup.</span>
                     </label>
                   </div>
@@ -879,5 +928,79 @@ export function KitInstallHost({ onInstalled }: { onInstalled?: () => void }) {
       onClose={() => setRequest(null)}
       onInstalled={onInstalled}
     />
+  );
+}
+
+export function KitChatCard({ token }: { token: string }) {
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["world", "kit-preview", token],
+    queryFn: () => kitsApi.preview(`kit:${token}`),
+    staleTime: 60_000,
+    retry: false,
+  });
+  if (isLoading) {
+    return (
+      <span className="my-1 block rounded-xl border-2 border-w-line bg-w-card px-3.5 py-3 text-w-xs text-w-muted">
+        <Shimmer>Loading setup preview</Shimmer>
+      </span>
+    );
+  }
+  if (isError || !data) {
+    return (
+      <span className="font-mono text-w-xs text-w-muted">
+        kit:{token}
+      </span>
+    );
+  }
+  const kit = data.preview;
+  const kindLabel = kit.kind === "team" ? "Team setup" : kit.kind === "skill" ? "Skill setup" : "Agent setup";
+  const runsCommands =
+    kit.stdio_commands.some((c) => c.needs_trust) || (kit.schedule_actions?.length ?? 0) > 0;
+  const needsKeys = kit.needs.some((n) => n.kind === "secret");
+  const safety = runsCommands
+    ? "Runs local commands - preview required"
+    : needsKeys
+      ? "Needs key or sign-in"
+      : "Skill / prompt only";
+  return (
+    <div className="my-1.5 rounded-xl border-2 border-w-line bg-w-card p-3.5 shadow-[0_2px_0_rgb(var(--w-line))]">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5 text-w-2xs font-medium text-w-muted">
+            <Package size={13} weight="duotone" className="text-w-link" />
+            <span className="font-semibold text-w-strong">{kindLabel}</span>
+            <span>·</span>
+            <span>v{kit.version}</span>
+            {kit.author && (
+              <>
+                <span>·</span>
+                <span>By {kit.author}</span>
+              </>
+            )}
+          </div>
+          <p className="mt-1 text-w-sm font-bold text-w-strong">{kit.title}</p>
+          {kit.summary && <p className="mt-0.5 line-clamp-2 text-w-xs text-w-text2">{kit.summary}</p>}
+          <p className="mt-1.5 text-w-2xs font-medium text-w-muted">{safety}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openKitInstall(`kit:${kit.token}`)}
+            className={BTN_PRIMARY_SM}
+          >
+            <DownloadSimple size={13} weight="bold" />
+            Preview &amp; install
+          </button>
+          <a
+            href={`/kit/${kit.token}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={BTN_SECONDARY_SM}
+          >
+            <ArrowSquareOut size={13} weight="bold" />
+          </a>
+        </div>
+      </div>
+    </div>
   );
 }

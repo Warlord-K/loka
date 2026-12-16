@@ -641,6 +641,7 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
     if (target.kind === "agentbrowser") tab = allAgents.some((agent) => agent.id === target.id) ? makeTab("agentbrowser", target.id!, target.title ?? null) : null;
     else if (target.kind === "terminal") tab = makeTab("terminal", null, "Terminal");
     else if (target.kind === "browser") tab = makeTab("browser", null, target.title ?? null);
+    else if (target.kind === "marketplace") tab = makeViewTab("marketplace");
     if (!tab || !stageCompanionTab(state, tab)) return null;
     return target.kind === "terminal" ? { tab, onPlaced: () => callbacksRef.current.onStartTerminalTab(target.id ?? null) } : { tab };
   };
@@ -648,6 +649,10 @@ export function useCompanionStore(deps: CompanionStoreDeps) {
   const existingAgentTargetKey = (target: AgentTabTarget, state: Companion): string | null => {
     if (target.kind === "tab") return target.id && paneOf(state, target.id) >= 0 ? target.id : null;
     const kind = target.kind;
+    if (kind === "marketplace") {
+      const key = makeViewTab("marketplace").key;
+      return paneOf(state, key) >= 0 ? key : null;
+    }
     if (kind === "web") {
       const matches = allTabs(state).filter((tab) => tab.kind === "web" && target.title && tab.title === target.title);
       return matches.length === 1 ? matches[0].key : null;

@@ -7,6 +7,7 @@ import { messageTime, worldApi, type Milestone, type MilestoneDraft } from "@/li
 import { INPUT } from "./styles";
 import { Shimmer } from "./shimmer";
 import { ThoughtMatrix } from "./thought-matrix";
+import { Checkbox } from "./controls";
 
 const MERGE_TITLE = "Get the PR reviewed and merged";
 
@@ -293,7 +294,7 @@ export function MilestoneDraftEditor({
         </button>
       </div>
       <label className={cn("flex items-center gap-2 text-w-sm", !hasRepo && "text-w-muted")}>
-        <input type="checkbox" checked={hasRepo && waitForMerge} disabled={!hasRepo} onChange={(e) => onWaitForMerge(e.target.checked)} className="accent-w-teal" />
+        <Checkbox checked={hasRepo && waitForMerge} disabled={!hasRepo} onChange={(e) => onWaitForMerge(e.target.checked)} />
         Wait for review and merge {hasRepo ? "(checks the PR every 30 minutes)" : "(needs a repo)"}
       </label>
     </div>

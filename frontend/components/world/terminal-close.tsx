@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { closeChoiceKey, loadCloseChoice, saveCloseChoice, type CloseChoice, type ClosePlan } from "@/lib/terminal-close";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { BTN_GHOST, CHUNKY, MODAL, PIXEL, SCRIM } from "./styles";
+import { Checkbox } from "./controls";
 
 const choiceListeners = new Set<() => void>();
 
@@ -135,7 +136,7 @@ function CloseDialog({ plan, onPick, onCancel }: { plan: ClosePlan; onPick: (pic
         </div>
         <div className="mt-4 flex items-center justify-between gap-3">
           <label className="flex min-w-0 cursor-pointer items-start gap-2 text-w-sm text-w-text">
-            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-w-teal" />
+            <Checkbox checked={remember} onChange={(e) => setRemember(e.target.checked)} className="mt-0.5" />
             <span className="flex flex-col">
               <span>Don&apos;t ask again</span>
               <span className="text-w-xs text-w-muted">You can change it in Settings</span>

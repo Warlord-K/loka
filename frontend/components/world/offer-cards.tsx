@@ -11,7 +11,7 @@ import {
   type RuleOfferAnswer,
   type RuleOfferMeta,
 } from "@/lib/world";
-import { CollapsibleSwap } from "./controls";
+import { CollapsibleSwap, TextArea } from "./controls";
 import { SETUP_EVENT } from "./setup-hint";
 import { Shimmer } from "./shimmer";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, INPUT } from "./styles";
@@ -121,16 +121,17 @@ export function RuleOfferCard({
                 <label htmlFor={`rule-offer-${messageId}`} className="sr-only">
                   Rule text
                 </label>
-                <textarea
+                <TextArea
+                  minRows={2}
+                  maxRows={8}
                   id={`rule-offer-${messageId}`}
-                  rows={2}
                   value={body}
                   disabled={busy !== null}
                   onChange={(e) => {
                     setBody(e.target.value);
                     if (error) setError(null);
                   }}
-                  className={cn(INPUT, "mt-2.5 min-h-14 w-full resize-y py-2 text-w-sm leading-snug")}
+                  className={cn(INPUT, "mt-2.5 w-full py-2 text-w-sm leading-snug")}
                 />
 
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">

@@ -35,7 +35,7 @@ import { RichText } from "./chat-kit";
 import { Shell } from "./places-ui";
 import { DISTRICTS } from "./districts";
 import { lookOfNpc, staffOf } from "./regions";
-import { CollapsibleDisclosure, ProgressBar, Segmented } from "./controls";
+import { CollapsibleDisclosure, ProgressBar, Segmented, TextArea, Checkbox } from "./controls";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, ITEM_CARD, PILL_NEUTRAL } from "./styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE, TOAST_WIDTH, ToastDismissButton } from "./toast-kit";
 import { SettingsCard, SettingsGroup, SettingsRow, Switch, ListEmpty } from "./settings-shell";
@@ -752,7 +752,7 @@ function ChallengeView({
             <legend className="mb-1 text-w-sm text-w-muted">Pick every answer that fits</legend>
             {detail.choices.map((c, i) => (
               <label key={i} className={cn(CHUNKY, "flex cursor-pointer items-center gap-3 px-3 py-2", chosen.has(i + 1) ? "bg-w-teal/25" : "bg-w-card hover:bg-w-sand")}>
-                <input type="checkbox" checked={chosen.has(i + 1)} onChange={() => toggle(i + 1)} className="h-4 w-4 accent-w-teal" />
+                <Checkbox checked={chosen.has(i + 1)} onChange={() => toggle(i + 1)} />
                 <Md text={c} className="min-w-0 flex-1 text-w-base" />
               </label>
             ))}
@@ -760,13 +760,14 @@ function ChallengeView({
         ) : (
           <label className="block">
             <span className="mb-1 block text-w-sm text-w-muted">{card.type === "dsa" ? `Your solution in ${lang}` : card.type === "design" ? "Your design" : card.type === "reading" ? "What did you take from it?" : "Your answer"}</span>
-            <textarea
+            <TextArea
+              minRows={card.type === "dsa" ? 12 : 8}
+              maxRows={24}
               value={answer}
               onChange={(e) => setAnswer(e.target.value)}
               spellCheck={card.type !== "dsa"}
-              rows={card.type === "dsa" ? 12 : 8}
               placeholder={card.type === "dsa" ? "Write your code here" : card.type === "design" ? "Components, data flow, trade-offs" : card.type === "reading" ? "What it says, in your own words" : "Type your answer"}
-              className={cn(INPUT, "w-full resize-y leading-relaxed", card.type === "dsa" && "font-mono text-w-base")}
+              className={cn(INPUT, "w-full leading-relaxed", card.type === "dsa" && "font-mono text-w-base")}
               onKeyDown={(e) => {
                 if (card.type === "dsa" && e.key === "Tab" && !e.shiftKey) {
                   e.preventDefault();

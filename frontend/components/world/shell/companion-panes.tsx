@@ -577,7 +577,7 @@ export const CompanionPanes = memo(function CompanionPanes({ panel }: { panel: R
                 <Plus size={13} weight="bold" />
               </button>
             </div>
-            <button type="button" disabled={lone || companion.panes.length >= MAX_PANES} onClick={() => shownTab && changeCompanion((c) => rehomeHiddenMain(splitTab(c, shownTab.key, "right")))} aria-label="Split right" title={lone ? "Open a second tab here to split" : "Split right"} className={cn(splitBtn, "hidden @[22rem]/strip:grid")}>
+            <button type="button" disabled={lone || companion.panes.length >= MAX_PANES} onClick={() => shownTab && changeCompanion((c) => rehomeHiddenMain(splitTab(c, shownTab.key, "right")))} data-inline-split="" aria-label="Split right" title={lone ? "Open a second tab here to split" : "Split right"} className={cn(splitBtn, "hidden @[22rem]/strip:grid")}>
               <SquareSplitHorizontal size={14} weight="bold" />
             </button>
             <button type="button" disabled={lone || companion.panes.length >= MAX_PANES} onClick={() => shownTab && changeCompanion((c) => rehomeHiddenMain(splitTab(c, shownTab.key, "down")))} aria-label="Split down" title={lone ? "Open a second tab here to split" : "Split down"} className={cn(splitBtn, "hidden @[22rem]/strip:grid")}>

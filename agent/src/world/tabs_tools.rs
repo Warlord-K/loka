@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 pub const TABS_TOOLS: &[&str] = &["manage_tabs"];
 const ACTIONS: &[&str] = &["open", "focus", "close", "move", "list"];
-const KINDS: &[&str] = &["report", "quest", "agent", "channel", "patch", "agentbrowser", "terminal", "browser", "web", "tab"];
+const KINDS: &[&str] = &["report", "quest", "agent", "channel", "patch", "agentbrowser", "terminal", "browser", "web", "marketplace", "tab"];
 pub(crate) const PLACEMENTS: &[&str] = &["here", "center", "split_left", "split_right", "split_down"];
 const OLDER_PLACEMENTS: &[(&str, &str)] = &[("left", "split_left"), ("right", "split_right"), ("bottom", "split_down")];
 const TARGET_FIELDS: &[&str] = &["kind", "id", "title", "url", "summary"];
@@ -23,7 +23,7 @@ pub fn tools(tool: fn(&str, &str, Value, &[&str]) -> Value) -> Vec<Value> {
                 "additionalProperties": false,
                 "description": "The tab or content to act on; omit for list",
                 "properties": {
-                    "kind": { "type": "string", "enum": KINDS, "description": "report, quest, agent, channel, patch, agentbrowser, terminal, browser, web or tab" },
+                    "kind": { "type": "string", "enum": KINDS, "description": "report, quest, agent, channel, patch, agentbrowser, terminal, browser, web, marketplace or tab" },
                     "id": { "type": "string", "description": "Report, quest, agent, channel, patch upload, device or exact listed tab key, as required by kind" },
                     "title": { "type": "string", "description": "Optional short plain title" },
                     "url": { "type": "string", "description": "web only: absolute http or https URL without credentials" },
@@ -201,7 +201,7 @@ async fn target(store: &WorldStore, caller: &WorldAgent, raw: &Value) -> Result<
                 out.insert("title".into(), json!(title));
             }
         }
-        "browser" => {
+        "browser" | "marketplace" => {
             if let Some(title) = title {
                 out.insert("title".into(), json!(title));
             }

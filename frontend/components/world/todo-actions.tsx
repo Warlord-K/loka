@@ -8,6 +8,7 @@ import { worldApi, type Todo, type TodoProposal, type WorldAgent } from "@/lib/w
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM } from "./styles";
 import { LinkedText } from "./review-draft";
 import { MeaningIcon } from "@/lib/meaning-icons";
+import { TextArea, Checkbox } from "./controls";
 
 const KIND_ICON = { reply: ChatCircleText, message: PaperPlaneTilt, task: Rocket, other: MeaningIcon.otherAction } as const;
 
@@ -181,13 +182,12 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
                     pick === i ? "border-w-ink bg-w-invert text-w-oninvert" : "border-w-line bg-w-field text-w-text2 hover:bg-w-sand",
                   )}
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox size="sm"
                     checked={on}
                     onChange={() => toggle(i)}
                     aria-label={`${on ? "Skip" : "Approve"} ${p.label}`}
-                    className="ml-1.5 h-3.5 w-3.5 shrink-0 accent-w-teal"
-                  />
+                    className="ml-1.5"
+ />
                   <button type="button" role="tab" aria-selected={pick === i} onClick={() => setPick(i)} className={cn("flex items-center gap-1 px-1.5 py-0.5", !on && "opacity-60")}>
                     <Icon size={12} weight="bold" />
                     {p.label}
@@ -225,12 +225,13 @@ export function ProposalPanel({ todo, agents, onDecided }: { todo: Todo; agents:
             </label>
           </>
         )}
-        <textarea
+        <TextArea
+          minRows={3}
+          maxRows={14}
           value={current.body}
           onChange={(e) => set({ body: e.target.value })}
           aria-label={current.kind === "task" ? "What the task should do" : "Text to send"}
-          rows={Math.min(10, Math.max(3, Math.ceil(current.body.length / 60)))}
-          className={cn(FIELD, "resize-y leading-relaxed")}
+          className={cn(FIELD, "leading-relaxed")}
         />
         {/https?:\/\//.test(current.body) && (
           <div className="rounded-md bg-w-field/70 px-2 py-1 text-w-xs text-w-text2">

@@ -12,13 +12,13 @@ use uuid::Uuid;
 
 use crate::AppState;
 
-type ApiError = (StatusCode, Json<Value>);
+pub(crate) type ApiError = (StatusCode, Json<Value>);
 
-fn refuse(status: StatusCode, message: &str) -> ApiError {
+pub(crate) fn refuse(status: StatusCode, message: &str) -> ApiError {
     (status, Json(json!({ "error": message })))
 }
 
-fn map_error(err: KitError) -> ApiError {
+pub(crate) fn map_error(err: KitError) -> ApiError {
     match err {
         KitError::NotFound => refuse(StatusCode::NOT_FOUND, "Kit not found or no longer available."),
         KitError::Forbidden(msg) => refuse(StatusCode::FORBIDDEN, &msg),
@@ -99,6 +99,7 @@ pub struct PublishBody {
     kind: String,
     agent_id: Option<Uuid>,
     team_id: Option<Uuid>,
+    skill_id: Option<Uuid>,
     title: Option<String>,
     summary: Option<String>,
     expires_in_days: Option<i64>,
@@ -119,6 +120,7 @@ pub async fn publish(
     let source_id = match kind {
         KitKind::Agent => body.agent_id.ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "agent_id is required for an agent kit."))?,
         KitKind::Team => body.team_id.ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "team_id is required for a team kit."))?,
+        KitKind::Skill => body.skill_id.ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "skill_id is required for a skill kit."))?,
     };
     let published = state
         .world

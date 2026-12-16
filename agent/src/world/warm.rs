@@ -13,10 +13,16 @@ use crate::claude::{self, TempMcpConfig, TurnReader};
 use crate::cli::{stderr_tail, CliOptions, CliResult, JobUid, Timing};
 use crate::codex::app_server::AppServer;
 
+const DEFAULT_WARM_IDLE_SECS: u64 = 300;
+const DEFAULT_OMP_WARM_IDLE_SECS: u64 = 180;
+const REAP_INTERVAL: Duration = Duration::from_secs(60);
+
 pub struct Pool {
     capacity: usize,
     idle: Duration,
+    omp_idle: Duration,
     procs: Mutex<HashMap<Uuid, Warm>>,
+    wake: tokio::sync::Notify,
 }
 
 struct Warm {
@@ -75,12 +81,32 @@ pub fn supports_model(backend: &str, model: &str) -> bool {
 
 impl Pool {
     pub fn new(capacity: usize) -> Arc<Self> {
-        let idle = std::env::var("WORLD_WARM_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(1800);
+        let override_secs = std::env::var("WORLD_WARM_IDLE_SECS").ok().and_then(|v| v.parse::<u64>().ok());
+        Self::with_idle_override(capacity, override_secs)
+    }
+
+    fn with_idle_override(capacity: usize, override_secs: Option<u64>) -> Arc<Self> {
+        let (idle, omp_idle) = match override_secs {
+            Some(secs) => (Duration::from_secs(secs), Duration::from_secs(secs)),
+            None => (
+                Duration::from_secs(DEFAULT_WARM_IDLE_SECS),
+                Duration::from_secs(DEFAULT_OMP_WARM_IDLE_SECS),
+            ),
+        };
         Arc::new(Self {
             capacity,
-            idle: Duration::from_secs(idle),
+            idle,
+            omp_idle,
             procs: Mutex::new(HashMap::new()),
+            wake: tokio::sync::Notify::new(),
         })
+    }
+
+    fn idle_limit(&self, proc: &WarmProc) -> Duration {
+        match proc {
+            WarmProc::Omp(_) => self.omp_idle,
+            _ => self.idle,
+        }
     }
 
     pub fn enabled(&self) -> bool {
@@ -103,12 +129,23 @@ impl Pool {
 
     pub async fn reap_loop(self: Arc<Self>) {
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.procs.lock().unwrap().is_empty() {
+                notified.await;
+            }
+            let step = self.idle.min(self.omp_idle).min(REAP_INTERVAL).max(Duration::from_secs(1));
+            tokio::time::sleep(step).await;
+            let now = Instant::now();
             let stale: Vec<Warm> = {
                 let mut procs = self.procs.lock().unwrap();
                 let ids: Vec<Uuid> = procs
                     .iter_mut()
-                    .filter_map(|(id, w)| (w.last_used.elapsed() > self.idle || !w.proc.alive()).then_some(*id))
+                    .filter_map(|(id, w)| {
+                        let limit = self.idle_limit(&w.proc);
+                        (now.saturating_duration_since(w.last_used) > limit || !w.proc.alive()).then_some(*id)
+                    })
                     .collect();
                 ids.into_iter().filter_map(|id| procs.remove(&id)).collect()
             };
@@ -208,7 +245,7 @@ impl Pool {
     }
 
     fn put(&self, session_id: Uuid, warm: Warm) {
-        let evicted = {
+        let (evicted, has_entries) = {
             let mut procs = self.procs.lock().unwrap();
             procs.insert(session_id, warm);
             let mut evicted = Vec::new();
@@ -218,8 +255,11 @@ impl Pool {
                 };
                 evicted.extend(procs.remove(&oldest));
             }
-            evicted
+            (evicted, !procs.is_empty())
         };
+        if has_entries {
+            self.wake.notify_one();
+        }
         for warm in evicted {
             info!(turns = warm.turns, "Evicting least recently used warm session");
             tokio::spawn(warm.shutdown());
@@ -421,12 +461,7 @@ impl ClaudeProc {
     }
 
     async fn shutdown(mut self) {
-        drop(self.stdin);
-        if tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await.is_err() {
-            if let Err(e) = self.child.kill().await {
-                warn!(error = %e, "Could not kill warm Claude Code session");
-            }
-        }
+        crate::cli::shutdown_child_tree(&mut self.child, self.stdin, Duration::from_secs(3), "warm Claude Code session").await;
     }
 }
 
@@ -471,6 +506,7 @@ fn changed(before: &Fingerprint, after: &Fingerprint) -> String {
 mod tests {
     use super::Pool;
     use crate::cli::CliOptions;
+    use tokio::io::AsyncBufReadExt;
     use std::sync::Arc;
     use std::time::Duration;
     use uuid::Uuid;
@@ -505,7 +541,7 @@ mod tests {
     }
 
     fn pool() -> Arc<Pool> {
-        Arc::new(Pool { capacity: 1, idle: Duration::from_secs(60), procs: Default::default() })
+        Pool::with_idle_override(1, Some(60))
     }
 
     #[test]
@@ -519,6 +555,40 @@ mod tests {
         assert!(!super::current(&on_key, &on_plan, run, Some(run)), "the session started on the key is replaced");
         assert_eq!(super::changed(&on_key, &on_plan), "sign_in");
         assert!(!super::current(&on_plan, &on_key, run, Some(run)), "and back to the key when the plan signs out");
+    }
+
+    #[test]
+    fn warm_pool_uses_lean_idle_ttls_and_honors_override() {
+        let default_pool = Pool::with_idle_override(4, None);
+        assert_eq!(default_pool.idle, Duration::from_secs(300));
+        assert_eq!(default_pool.omp_idle, Duration::from_secs(180));
+
+        let overridden = Pool::with_idle_override(4, Some(900));
+        assert_eq!(overridden.idle, Duration::from_secs(900));
+        assert_eq!(overridden.omp_idle, Duration::from_secs(900));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_child_tree_terminates_grandchild_without_orphaning() {
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = cmd.spawn().unwrap();
+        let stdin = child.stdin.take();
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let grandchild_pid: u32 = lines.next_line().await.unwrap().unwrap().trim().parse().unwrap();
+        let grandchild_start = crate::cli::process_start(grandchild_pid).expect("grandchild running");
+
+        crate::cli::shutdown_child_tree(&mut child, stdin, Duration::from_millis(100), "test warm session").await;
+
+        assert_ne!(
+            crate::cli::process_start(grandchild_pid),
+            Some(grandchild_start),
+            "grandchild must not survive warm shutdown as a PID 1 orphan"
+        );
     }
 
     #[tokio::test]

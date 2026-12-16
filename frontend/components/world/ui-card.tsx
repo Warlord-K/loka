@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createStateStore, defineRegistry, JSONUIProvider, Renderer, useBoundProp, type StateStore } from "@json-render/react";
 import { ArrowDownRight, ArrowRight, ArrowUpRight } from "@phosphor-icons/react";
 import dynamic from "next/dynamic";
@@ -10,7 +10,7 @@ import type { WorldAgent } from "@/lib/world";
 import { RichText } from "./chat-kit";
 import { EmbedView, embedFromHref } from "./embeds";
 import { BTN, BTN_PRIMARY_SM, BTN_SECONDARY_SM, BTN_SM, INPUT, PILL, PILL_DANGER, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
-import { ProgressBar, WSelect } from "./controls";
+import { Checkbox, ProgressBar, TextArea, WSelect } from "./controls";
 import { ChartView } from "./ui-chart";
 import { DiffView } from "./diff-view";
 import { GanttView } from "./ui-gantt";
@@ -82,19 +82,44 @@ function safeHref(href: string): string | null {
   }
 }
 
+const FIELD_LABEL = "flex w-full flex-col gap-1 text-w-xs font-semibold text-w-text2";
+
+const FOOTER =
+  "[&>[data-ui-footer]]:-mx-3 [&>[data-ui-footer]]:-mb-3 [&>[data-ui-footer]]:mt-0.5 [&>[data-ui-footer]]:flex [&>[data-ui-footer]]:flex-row [&>[data-ui-footer]]:flex-wrap [&>[data-ui-footer]]:items-center [&>[data-ui-footer]]:justify-end [&>[data-ui-footer]]:gap-2 [&>[data-ui-footer]]:border-t [&>[data-ui-footer]]:border-w-line [&>[data-ui-footer]]:bg-w-paper/45 [&>[data-ui-footer]]:px-3 [&>[data-ui-footer]]:py-2";
+
+function onlyActions(el: Element): boolean {
+  if (el.hasAttribute("data-ui-action")) return true;
+  const kids = Array.from(el.children);
+  return kids.length > 0 && kids.every((kid) => kid.hasAttribute("data-ui-action"));
+}
+
+function CardShell({ title, subtitle, children }: { title?: string | null; subtitle?: string | null; children: ReactNode }) {
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    for (const kid of Array.from(el.children)) kid.removeAttribute("data-ui-footer");
+    const last = el.lastElementChild;
+    if (last && el.children.length > 1 && onlyActions(last)) last.setAttribute("data-ui-footer", "");
+  });
+  return (
+    <div data-ui-card className="@container/uicard max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)] has-[[data-ui-field]]:max-w-[min(100%,36rem)]">
+      {(title || subtitle) && (
+        <div className="border-b border-w-line bg-w-paper/45 px-3 py-2">
+          {title && <p className="text-w-sm font-semibold leading-snug text-w-strong">{title}</p>}
+          {subtitle && <p className="mt-0.5 max-w-208 text-w-xs leading-relaxed text-w-text2">{subtitle}</p>}
+        </div>
+      )}
+      <div ref={body} className={cn("flex flex-col gap-2.5 p-3", FOOTER)}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 const { registry } = defineRegistry(uiCatalog, {
   components: {
-    Card: ({ props, children }) => (
-      <div data-ui-card className="@container/uicard max-w-full overflow-hidden rounded-xl border border-w-line2 bg-w-card shadow-[0_1px_0_rgb(var(--w-ink)/0.1)]">
-        {(props.title || props.subtitle) && (
-          <div className="border-b border-w-line bg-w-paper/45 px-3.5 py-2.5">
-            {props.title && <p className="text-w-sm font-semibold leading-snug text-w-strong">{props.title}</p>}
-            {props.subtitle && <p className="mt-0.5 max-w-208 text-w-xs leading-relaxed text-w-text2">{props.subtitle}</p>}
-          </div>
-        )}
-        <div className="flex flex-col gap-3 p-3.5">{children}</div>
-      </div>
-    ),
+    Card: ({ props, children }) => <CardShell title={props.title} subtitle={props.subtitle}>{children}</CardShell>,
     Stack: ({ props, children }) => (
       <div className={cn("flex", props.direction === "row" ? "flex-row flex-wrap items-stretch" : "flex-col", GAP[props.gap ?? "md"])}>{children}</div>
     ),
@@ -183,9 +208,11 @@ const { registry } = defineRegistry(uiCatalog, {
     Button: ({ props, emit }) => {
       const { locked } = useContext(UiContext);
       return (
-        <button type="button" disabled={locked} onClick={() => emit("press")} className={cn(BUTTON[props.variant ?? "primary"], "w-fit")}>
-          {props.label}
-        </button>
+        <div data-ui-action className="flex">
+          <button type="button" disabled={locked} onClick={() => emit("press")} className={BUTTON[props.variant ?? "primary"]}>
+            {props.label}
+          </button>
+        </div>
       );
     },
     TextInput: ({ props, bindings }) => {
@@ -199,12 +226,12 @@ const { registry } = defineRegistry(uiCatalog, {
         maxLength: 4000,
       };
       return (
-        <label className="flex max-w-xl flex-col gap-1 text-w-xs font-semibold text-w-text2">
+        <label data-ui-field className={FIELD_LABEL}>
           {props.label}
           {props.multiline ? (
-            <textarea {...shared} rows={3} onChange={(e) => setValue(e.target.value)} className={cn(INPUT, "resize-y font-normal")} />
+            <TextArea {...shared} minRows={2} maxRows={8} onChange={(e) => setValue(e.target.value)} className={cn(INPUT, "w-full py-1.5 font-normal leading-relaxed")} />
           ) : (
-            <input {...shared} onChange={(e) => setValue(e.target.value)} className={cn(INPUT, "font-normal")} />
+            <input {...shared} onChange={(e) => setValue(e.target.value)} className={cn(INPUT, "w-full font-normal")} />
           )}
         </label>
       );
@@ -213,7 +240,7 @@ const { registry } = defineRegistry(uiCatalog, {
       const { locked } = useContext(UiContext);
       const [value, setValue] = useBoundProp<string>(typeof props.value === "string" ? props.value : undefined, bindings?.value);
       return (
-        <label className="flex max-w-sm flex-col gap-1 text-w-xs font-semibold text-w-text2">
+        <label data-ui-field className={FIELD_LABEL}>
           {props.label}
           <WSelect ariaLabel={props.label} disabled={locked} value={value ?? ""} onChange={setValue} placeholder="Choose" className="w-full font-normal" options={props.options.map((o) => ({ value: o, label: o }))} />
         </label>
@@ -223,8 +250,8 @@ const { registry } = defineRegistry(uiCatalog, {
       const { locked } = useContext(UiContext);
       const [checked, setChecked] = useBoundProp<boolean>(typeof props.checked === "boolean" ? props.checked : undefined, bindings?.checked);
       return (
-        <label className="flex w-fit items-center gap-2 text-w-sm">
-          <input type="checkbox" className="h-4 w-4 rounded-sm accent-w-teal" disabled={locked} checked={!!checked} onChange={(e) => setChecked(e.target.checked)} />
+        <label data-ui-check className={cn("flex w-fit cursor-pointer items-center gap-2 text-w-sm text-w-text [[data-ui-check]+&]:-mt-1", locked && "cursor-default")}>
+          <Checkbox disabled={locked} checked={!!checked} onChange={(e) => setChecked(e.target.checked)} />
           {props.label}
         </label>
       );

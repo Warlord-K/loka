@@ -16,7 +16,7 @@ import { Keycap } from "./keycap";
 import { AgentFace, PersonAvatar } from "./channel-ui";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "./toast-kit";
 import { Switch } from "./settings-shell";
-import { WSelect } from "./controls";
+import { WSelect, TextArea } from "./controls";
 
 export interface QuestViewer {
   id: string | null;
@@ -805,16 +805,16 @@ function NewTaskDialogBody({
 
           <div>
             <label htmlFor="new-task-details" className="mb-1 block text-w-xs font-semibold text-w-text2">Details <span className="font-normal text-w-muted">(optional)</span></label>
-            <textarea
+            <TextArea
+              minRows={3}
               id="new-task-details"
-              rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submit();
               }}
               placeholder="What done looks like, links or context"
-              className={cn(INPUT, "w-full resize-none")}
+              className={cn(INPUT, "w-full")}
             />
           </div>
 

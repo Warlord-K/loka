@@ -831,6 +831,11 @@ export interface PersistentSummary {
   checks_total: number;
   active_cli: string | null;
   active_model: string | null;
+  best_train_score?: number | null;
+  best_test_score?: number | null;
+  noise_band?: number | null;
+  quality_floor?: number | null;
+  eval_verdict?: string | null;
 }
 
 export interface ReasoningState {
@@ -851,6 +856,11 @@ export interface ReasoningState {
   updated_by_cli: string | null;
   updated_by_model: string | null;
   updated_at: string;
+  best_train_score?: number | null;
+  best_test_score?: number | null;
+  noise_band?: number | null;
+  quality_floor?: number | null;
+  latest_eval_verdict?: string | null;
 }
 
 export interface ReasoningAttempt {
@@ -871,4 +881,9 @@ export interface ReasoningAttempt {
   cost_usd: number;
   duration_secs: number;
   created_at: string;
+  train_score?: number | null;
+  test_score?: number | null;
+  noise_band?: number | null;
+  quality_floor?: number | null;
+  eval_verdict?: string | null;
 }

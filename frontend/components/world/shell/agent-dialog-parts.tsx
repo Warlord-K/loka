@@ -37,7 +37,7 @@ import { ThoughtMatrix } from "../thought-matrix";
 import { CopyButton, MessageStamp, RichText, useAgentHandles } from "../chat-kit";
 import type { CompanionSource } from "../companion-source";
 import { QuestContextPicker } from "../context-control";
-import { CollapsibleContent, WSelect } from "../controls";
+import { CollapsibleContent, WSelect, Checkbox } from "../controls";
 import { CrewMix } from "../crew-ui";
 import { AgentRunnerSelector } from "../desktop-devices";
 import Glide from "../glide";
@@ -244,10 +244,11 @@ export function AgentRelay({
       <div
         className={cn(
           "group/relay min-w-0 max-w-full overflow-hidden rounded-lg transition-[border-color,background-color] duration-200 ease-w-out",
-          open ? "border border-w-line2 bg-w-card/90" : "-ml-2.5 inline-block border border-transparent hover:border-w-line/80 hover:bg-w-sand/55",
+          "-ml-2.5 border",
+          open ? "border-w-line2 bg-w-card/90" : "border-transparent hover:border-w-line/80 hover:bg-w-sand/55",
         )}
       >
-        <div className="flex min-w-0 items-center gap-1.5 px-2.5 py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 px-2.5 py-1">
           {other && <AgentFace agent={other} size={18} rounded="rounded-[0.3125rem]" />}
           <button
             type="button"
@@ -259,14 +260,14 @@ export function AgentRelay({
             {!open && preview && (
               <>
                 <span aria-hidden className="hidden shrink-0 text-w-faint @sm/relay:inline">·</span>
-                <span className="hidden min-w-0 truncate text-w-muted @sm/relay:inline">{preview}</span>
+                <span className="hidden min-w-0 flex-1 truncate text-w-muted @sm/relay:inline">{preview}</span>
               </>
             )}
             <CaretRight
               aria-hidden
               size={11}
               weight="bold"
-              className={cn("shrink-0 text-w-faint transition-transform duration-200 ease-w-out group-hover:text-w-strong motion-reduce:transition-none", open && "ml-auto rotate-90 text-w-text2")}
+              className={cn("ml-auto shrink-0 text-w-faint transition-transform duration-200 ease-w-out group-hover:text-w-strong motion-reduce:transition-none", open && "rotate-90 text-w-text2")}
             />
           </button>
           <MessageStamp
@@ -1055,7 +1056,7 @@ export function AgentWorkTab({
             <MilestoneDraftEditor steps={steps} onSteps={setSteps} waitForMerge={waitForMerge} onWaitForMerge={setWaitForMerge} hasRepo={!!repo.trim()} />
             {!!repo.trim() && waitForMerge && (
               <label className="flex items-center gap-2 text-w-xs text-w-text2">
-                <input type="checkbox" checked={fixCi} onChange={(e) => setFixCi(e.target.checked)} className="accent-w-teal" />
+                <Checkbox checked={fixCi} onChange={(e) => setFixCi(e.target.checked)} />
                 Send failing checks back to fix
               </label>
             )}

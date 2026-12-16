@@ -58,7 +58,8 @@ test("chat feature links use the existing openers and Workshop diff mode", () =>
   assert.match(workshop, /\[loadChanges, changeRetry, directDiff\]/);
   assert.match(embeds, /window\.dispatchEvent\(new CustomEvent\(OPEN_TERMINAL_EVENT\)\)/);
   assert.match(embeds, /requestSetup\("devices"\)/);
-  assert.match(embeds, /open:\(terminal\|devices\)/);
+  assert.match(embeds, /open:\(terminal\|devices\|marketplace\)/);
+  assert.match(embeds, /<KitChatCard token=\{embed\.token\}/);
 });
 
 test("quest completion summaries use the same rich feature-link opener", () => {

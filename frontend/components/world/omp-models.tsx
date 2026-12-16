@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { worldApi, type OmpConfig, type WorldAgent } from "@/lib/world";
 import { BTN, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, CHUNKY, INPUT, MODAL, SCRIM } from "./styles";
 import { CLOSE_BTN } from "./settings-shell";
+import { TextArea } from "./controls";
 
 const SECTION = "space-y-3 rounded-lg border-2 border-w-line2 bg-w-card p-3";
 
@@ -237,11 +238,12 @@ export function OmpModelsSection({ agent, canChange }: { agent: WorldAgent; canC
           </span>
         </span>
       </div>
-      <textarea
+      <TextArea
+        minRows={6}
+        maxRows={28}
         aria-label="omp models.yml"
         spellCheck={false}
-        rows={Math.min(18, Math.max(6, text.split("\n").length + 1))}
-        className={cn(INPUT, "w-full resize-y font-mono text-w-xs leading-snug")}
+        className={cn(INPUT, "w-full font-mono text-w-xs leading-snug")}
         placeholder={EXAMPLE}
         value={text}
         disabled={busy || !status}

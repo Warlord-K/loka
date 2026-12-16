@@ -85,7 +85,7 @@ export default async function SharedKitPage({ params }: Props) {
         <header className="space-y-3 border-b-2 border-w-line pb-6">
           <div className="flex flex-wrap items-center gap-2 text-w-xs font-semibold text-w-muted">
             <Package size={15} weight="duotone" className="text-w-link" />
-            <span>{kit.kind === "team" ? "Team setup" : "Agent setup"}</span>
+            <span>{kit.kind === "team" ? "Team setup" : kit.kind === "skill" ? "Skill setup" : "Agent setup"}</span>
             <span>·</span>
             <span>v{kit.version}</span>
             {kit.author && (
@@ -115,7 +115,9 @@ export default async function SharedKitPage({ params }: Props) {
           untrustedCommands={untrustedCommands}
           scheduleActions={scheduleActions}
         />
+        {(kit.manifest.agents.length > 0 || kit.manifest.team || secretNeeds.length > 0) && (
         <div className="grid gap-4 md:grid-cols-2">
+          {kit.manifest.agents.length > 0 && (
           <section className="rounded-xl border-2 border-w-line bg-w-card/70 p-4">
             <h2 className="flex items-center gap-2 text-w-sm font-semibold text-w-strong">
               <Robot size={16} weight="duotone" className="text-w-link" />
@@ -138,7 +140,7 @@ export default async function SharedKitPage({ params }: Props) {
               ))}
             </ul>
           </section>
-
+          )}
           <section className="space-y-4">
             {kit.manifest.team && (
               <div className="rounded-xl border-2 border-w-line bg-w-card/70 p-4">
@@ -185,7 +187,7 @@ export default async function SharedKitPage({ params }: Props) {
             )}
           </section>
         </div>
-
+        )}
         {(kit.manifest.skills.length > 0 || kit.manifest.mcp_servers.length > 0) && (
           <div className="grid gap-4 md:grid-cols-2">
             {kit.manifest.skills.length > 0 && (
@@ -199,6 +201,11 @@ export default async function SharedKitPage({ params }: Props) {
                     <li key={skill.id} className="rounded-lg border border-w-line bg-w-paper p-3">
                       <p className="text-w-sm font-semibold text-w-strong">{skill.name}</p>
                       {skill.description && <p className="mt-0.5 text-w-xs text-w-muted">{skill.description}</p>}
+                      {kit.kind === "skill" && skill.body && (
+                        <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-w-line bg-w-card/70 p-2.5 font-mono text-w-2xs leading-relaxed text-w-text">
+                          {skill.body}
+                        </pre>
+                      )}
                     </li>
                   ))}
                 </ul>

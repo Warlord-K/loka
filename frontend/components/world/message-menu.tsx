@@ -87,6 +87,12 @@ function imageAt(target: HTMLElement): MenuImage | null {
   return { url, name: host.dataset.menuImageName || "picture", open: opener ? () => opener.click() : undefined };
 }
 
+const OVERFLOW = new Set(["report", "rewind", "delete"]);
+
+export function hasOverflowActions(actions: MessageActions): boolean {
+  return !!(actions.onSaveReport || actions.onRewind || actions.onDelete);
+}
+
 export function hasMenuActions(actions?: MessageActions): boolean {
   if (!actions) return false;
   return !!(actions.copy?.trim() || actions.link || actions.onQuote || actions.onReply || actions.onEdit || actions.onRewind || actions.onDelete || actions.onSaveReport);
@@ -95,6 +101,7 @@ export function hasMenuActions(actions?: MessageActions): boolean {
 export function useMessageMenu() {
   const [at, setAt] = useState<Point | null>(null);
   const [image, setImage] = useState<MenuImage | null>(null);
+  const [overflow, setOverflow] = useState(false);
   const onContextMenu = (e: MouseEvent, row: HTMLElement) => {
     if (e.shiftKey || e.defaultPrevented) return;
     const target = e.target as HTMLElement;
@@ -103,14 +110,16 @@ export function useMessageMenu() {
     if (picked && !picked.isCollapsed && row.contains(picked.anchorNode)) return;
     e.preventDefault();
     setImage(imageAt(target));
+    setOverflow(false);
     setAt({ x: e.clientX, y: e.clientY });
   };
   const openFrom = (el: HTMLElement) => {
     const box = el.getBoundingClientRect();
     setImage(null);
+    setOverflow(window.matchMedia("(pointer: fine)").matches);
     setAt({ x: box.left, y: box.bottom + 4 });
   };
-  return { at, image, onContextMenu, openFrom, close: () => setAt(null) };
+  return { at, image, overflow, onContextMenu, openFrom, close: () => setAt(null) };
 }
 
 export function useImageMenu() {
@@ -134,11 +143,13 @@ export function ImageMenu({ at, image, onClose, className }: { at: Point | null;
   return <ActionMenu at={at && image ? at : null} onClose={onClose} sections={shown ? [imageGroup(shown, copyText)] : []} label="Picture actions" className={className} />;
 }
 
-export function MessageMenu({ at, onClose, actions, image }: { at: Point | null; onClose: () => void; actions: MessageActions; image?: MenuImage | null }) {
+export function MessageMenu({ at, onClose, actions, image, overflow = false }: { at: Point | null; onClose: () => void; actions: MessageActions; image?: MenuImage | null; overflow?: boolean }) {
   const [, copyText] = useCopy(900);
-  const kept = useRef<{ actions: MessageActions; image: MenuImage | null }>({ actions, image: image ?? null });
-  if (at) kept.current = { actions, image: image ?? null };
-  const sections = [...(kept.current.image ? [imageGroup(kept.current.image, copyText)] : []), ...groups(kept.current.actions, copyText)];
+  const kept = useRef<{ actions: MessageActions; image: MenuImage | null; overflow: boolean }>({ actions, image: image ?? null, overflow });
+  if (at) kept.current = { actions, image: image ?? null, overflow };
+  const all = groups(kept.current.actions, copyText);
+  const shown = kept.current.overflow ? all.map((g) => g.filter((item) => OVERFLOW.has(item.key))).filter((g) => g.length > 0) : all;
+  const sections = [...(kept.current.image ? [imageGroup(kept.current.image, copyText)] : []), ...shown];
   return <ActionMenu at={at} onClose={onClose} sections={sections} label="Message actions" />;
 }
 
@@ -261,7 +272,7 @@ function ActionMenu({ at, onClose, sections, label, className }: { at: Point | n
   );
 }
 
-export function MoreButton({ onOpen }: { onOpen: (el: HTMLElement) => void }) {
+export function MoreButton({ onOpen, className }: { onOpen: (el: HTMLElement) => void; className?: string }) {
   return (
     <button
       type="button"
@@ -269,7 +280,7 @@ export function MoreButton({ onOpen }: { onOpen: (el: HTMLElement) => void }) {
       aria-haspopup="menu"
       title="More actions"
       onClick={(e) => onOpen(e.currentTarget)}
-      className="rounded-md p-0.5 text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong"
+      className={cn("rounded-md p-0.5 text-w-muted transition-colors hover:bg-w-sand hover:text-w-strong", className)}
     >
       <DotsThree size={12} weight="bold" />
     </button>

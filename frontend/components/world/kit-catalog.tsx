@@ -2,8 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, BookOpen, Check, CheckCircle, Key, MagnifyingGlass, Plugs, X } from "@phosphor-icons/react";
+import { ArrowRight, BookOpen, Check, CheckCircle, Key, MagnifyingGlass, Plugs, Storefront, X } from "@phosphor-icons/react";
 import { IntegrationMark } from "../brand-marks";
+import { requestView } from "@/lib/view-tabs";
 import { cn } from "@/lib/utils";
 import { paletteScore } from "@/lib/palette-search";
 import { qk } from "@/lib/query-keys";
@@ -253,6 +254,14 @@ export function KitCatalogSection({
             { value: "skill", label: "Skills" },
           ]}
         />
+        <button
+          type="button"
+          onClick={() => requestView("marketplace")}
+          className={BTN_SECONDARY_SM}
+        >
+          <Storefront size={14} weight="bold" />
+          Marketplace
+        </button>
       </div>
 
       <div className="flex flex-wrap items-center gap-1 border-b border-w-line pb-2" role="tablist" aria-label="Catalog category">

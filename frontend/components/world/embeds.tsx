@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ArrowSquareOut, ArrowUpRight, Play, Books, Buildings, CalendarDots, CheckSquare, Clock, Devices, FileText, Hash, Heartbeat, ListChecks, MapTrifold, Square, SquaresFour, Student, Terminal, Timer, UserCircle, UsersThree, VideoCamera } from "@phosphor-icons/react";
+import { ArrowSquareOut, ArrowUpRight, Play, Books, Buildings, CalendarDots, CheckSquare, Clock, Devices, FileText, Hash, Heartbeat, ListChecks, MapTrifold, Square, SquaresFour, Storefront, Student, Terminal, Timer, UserCircle, UsersThree, VideoCamera } from "@phosphor-icons/react";
 import { latestOnly } from "@/lib/latest";
+import { LruCache } from "@/lib/lru-cache";
 import { externalFeatureHref, featureLinkFromHref } from "@/lib/feature-links";
 import { cn, safeDecode } from "@/lib/utils";
 import { messageTime, dayLabel, prActionState, worldApi, type ChannelSummary, type TaskBrief, type Todo, type WorldAgent, type WorldEvent } from "@/lib/world";
@@ -11,6 +12,8 @@ import { MessageLink, messageRefFromHref, openWorldLink, peekList, worldRefFromH
 import { requestSetup, SetupCard } from "./setup-hint";
 import { ConnectCard } from "./connections-ui";
 import { CatalogCard } from "./kit-catalog";
+import { KitChatCard } from "./kits-ui";
+import { requestView } from "@/lib/view-tabs";
 import { GoogleMeetMark, LinearMark, NotionMark, SlackMark, TeamsMark, YouTubeMark, ZoomMark } from "../brand-marks";
 export { LinearMark, NotionMark, YouTubeMark } from "../brand-marks";
 import { StatusIcon } from "./quest-ui";
@@ -54,7 +57,7 @@ export type Embed =
   | { kind: "report"; ref: string; item?: string }
   | { kind: "workspace"; ref: string; item?: string }
   | { kind: "workbench"; sessionId: string }
-  | { kind: "open"; target: "terminal" | "devices" }
+  | { kind: "open"; target: "terminal" | "devices" | "marketplace" }
   | { kind: "practice"; ref: string }
   | { kind: "team" | "list" | "place" | "region"; ref: string }
   | { kind: "challenge" | "course"; ref: string }
@@ -63,6 +66,7 @@ export type Embed =
   | { kind: "setup"; key: string }
   | { kind: "connect"; provider: string }
   | { kind: "catalog"; slug: string }
+  | { kind: "kit"; token: string }
   | { kind: "channel"; id: string }
   | { kind: "slack"; url: string; workspace: string; thread: boolean }
   | { kind: "linear"; url: string; key: string; title: string }
@@ -112,8 +116,10 @@ export function embedFromHref(href?: string | null): Embed | null {
   if (connect) return { kind: "connect", provider: connect[1].toLowerCase().replace(/-/g, "_") };
   const catalog = href.match(CATALOG);
   if (catalog) return { kind: "catalog", slug: catalog[1].toLowerCase().replace(/_/g, "-") };
-  const open = href.match(/^open:(terminal|devices)$/i);
-  if (open) return { kind: "open", target: open[1].toLowerCase() as "terminal" | "devices" };
+  const kitRef = href.match(KIT_REF);
+  if (kitRef) return { kind: "kit", token: kitRef[1].toLowerCase() };
+  const open = href.match(/^open:(terminal|devices|marketplace)$/i);
+  if (open) return { kind: "open", target: open[1].toLowerCase() as "terminal" | "devices" | "marketplace" };
   const item = href.match(new RegExp(`^report:(${ID_SOURCE})(${ITEM_SOURCE})$`, "i"));
   if (item) return { kind: "report", ref: item[1].toLowerCase(), item: item[2].slice(1) };
   const agent = href.match(/^agent:([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/i);
@@ -142,20 +148,21 @@ export function embedFromHref(href?: string | null): Embed | null {
 }
 
 export function allowedEmbedUrl(url: string): boolean {
-  return /^(msg|todo|quest|report|practice|team|list|place|region|challenge|course|schedule):/i.test(url) || /^open:(terminal|devices)$/i.test(url) || SETUP.test(url) || CONNECT.test(url) || CATALOG.test(url) || url.startsWith("#channel-");
+  return /^(msg|todo|quest|report|practice|team|list|place|region|challenge|course|schedule):/i.test(url) || /^open:(terminal|devices|marketplace)$/i.test(url) || SETUP.test(url) || CONNECT.test(url) || CATALOG.test(url) || KIT_REF.test(url) || url.startsWith("#channel-");
 }
 
 const SETUP = /^setup:([a-z][a-z_-]{1,31})$/i;
 const CONNECT = /^connect:([a-z][a-z0-9_-]{1,31})$/i;
 const CATALOG = /^catalog:([a-z0-9][a-z0-9_-]{0,63})$/i;
-const CARD_LINE = new RegExp(`^([ \\t]*)((?:msg|todo|quest|report):(?:${REF_SOURCE})(?:${ITEM_SOURCE})?|(?:team|list|place|region|challenge|course|schedule):(?:${EXACT_ID_SOURCE})|practice:(?:${ATTEMPT_ID_SOURCE})|setup:[A-Za-z][A-Za-z_-]{1,31}|connect:[A-Za-z][A-Za-z0-9_-]{1,31}|catalog:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|open:(?:terminal|devices)|https?:\\/\\/\\S+)[ \\t\\r]*$`, "gim");
+const KIT_REF = /^kit:([a-f0-9]{16,64})$/i;
+const CARD_LINE = new RegExp(`^([ \\t]*)((?:msg|todo|quest|report):(?:${REF_SOURCE})(?:${ITEM_SOURCE})?|(?:team|list|place|region|challenge|course|schedule):(?:${EXACT_ID_SOURCE})|practice:(?:${ATTEMPT_ID_SOURCE})|setup:[A-Za-z][A-Za-z_-]{1,31}|connect:[A-Za-z][A-Za-z0-9_-]{1,31}|catalog:[A-Za-z0-9][A-Za-z0-9_-]{0,63}|kit:[a-fA-F0-9]{16,64}|open:(?:terminal|devices|marketplace)|https?:\\/\\/\\S+)[ \\t\\r]*$`, "gim");
 const BARE = new RegExp(`(^|[\\s(])(msg|todo|quest|report):(${REF_SOURCE})(${ITEM_SOURCE})?`, "gi");
 const WORLD_BARE = new RegExp(`(^|[\\s(])(team|list|place|region|challenge|course|schedule):(${EXACT_ID_SOURCE})(?![0-9a-fA-F-])`, "gi");
 const PRACTICE_BARE = new RegExp(`(^|[\\s(])practice:(${ATTEMPT_ID_SOURCE})(?![0-9a-fA-F-])`, "gi");
 const CATALOG_BARE = /(^|[\s(])catalog:([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?![A-Za-z0-9_-])/gi;
-const OPEN_BARE = /(^|[\s(])open:(terminal|devices)(?![A-Za-z0-9_-])/gi;
+const KIT_BARE = /(^|[\s(])kit:([a-fA-F0-9]{16,64})(?![a-fA-F0-9])/gi;
+const OPEN_BARE = /(^|[\s(])open:(terminal|devices|marketplace)(?![A-Za-z0-9_-])/gi;
 const CHANNEL = /(^|[\s(])#([A-Za-z][\w-]{0,79})/g;
-
 export function linkEmbeds(text: string, channels: Map<string, string>): string {
   return text
     .replace(CARD_LINE, (whole, lead: string, target: string) => {
@@ -173,6 +180,7 @@ export function linkEmbeds(text: string, channels: Map<string, string>): string 
     )
     .replace(PRACTICE_BARE, (whole, lead: string, ref: string, offset: number, all: string) => (lead === "(" && all[offset - 1] === "]" ? whole : `${lead}[practice:${ref}](practice:${ref})`))
     .replace(CATALOG_BARE, (whole, lead: string, slug: string, offset: number, all: string) => (lead === "(" && all[offset - 1] === "]" ? whole : `${lead}[catalog:${slug}](catalog:${slug.toLowerCase()})`))
+    .replace(KIT_BARE, (whole, lead: string, token: string, offset: number, all: string) => (lead === "(" && all[offset - 1] === "]" ? whole : `${lead}[kit:${token}](kit:${token.toLowerCase()})`))
     .replace(OPEN_BARE, (whole, lead: string, target: string, offset: number, all: string) => (lead === "(" && all[offset - 1] === "]" ? whole : `${lead}[open:${target}](open:${target.toLowerCase()})`))
     .replace(CHANNEL, (whole, lead: string, name: string) => {
       const id = channels.get(name.toLowerCase());
@@ -248,9 +256,8 @@ const agentsOnce = cached<WorldAgent[]>(
   undefined,
   (ev) => ev.type === "agent.updated" || ev.type === "agent.created" || ev.type === "agent.archived",
 );
-const slackCache = new Map<string, Promise<SlackDetail | null>>();
-const slackSeen = new Map<string, SlackDetail | null>();
-
+const slackCache = new LruCache<string, Promise<SlackDetail | null>>(512);
+const slackSeen = new LruCache<string, SlackDetail | null>(512);
 type SlackDetail = { author: string | null; channel_name: string | null; team: string | null; kind: string | null; text: string | null; created_at: string };
 
 function useLoaded<T>(load: Cached<T>, key: string): T | undefined {
@@ -739,8 +746,8 @@ function AgentEmbed({ refId, label, card }: { refId: string; label?: string; car
   );
 }
 
-const reportCache = new Map<string, Promise<ReportBrief | null>>();
-const reportSeen = new Map<string, ReportBrief | null>();
+const reportCache = new LruCache<string, Promise<ReportBrief | null>>(512);
+const reportSeen = new LruCache<string, ReportBrief | null>(512);
 if (typeof window !== "undefined")
   window.addEventListener(REPORTS_STALE, () => {
     reportCache.clear();
@@ -760,8 +767,8 @@ function reportBrief(ref: string): Promise<ReportBrief | null> {
   return pending;
 }
 
-const itemCache = new Map<string, Promise<CanvasItem | null>>();
-const itemLoads = new Map<string, Promise<CanvasItem[]>>();
+const itemCache = new LruCache<string, Promise<CanvasItem | null>>(512);
+const itemLoads = new LruCache<string, Promise<CanvasItem[]>>(256);
 if (typeof window !== "undefined")
   window.addEventListener(REPORTS_STALE, () => {
     itemCache.clear();
@@ -777,8 +784,12 @@ export function clearEmbedCaches() {
   reportSeen.clear();
   itemCache.clear();
   itemLoads.clear();
+  attemptCache.clear();
+  attemptSeen.clear();
   linkCache.clear();
   linkSeen.clear();
+  linkPictures.clear();
+  linkPictureRatios.clear();
 }
 
 function canvasItem(report: string, item: string): Promise<CanvasItem | null> {
@@ -918,16 +929,23 @@ function WorkbenchEmbed({ sessionId, label }: { sessionId: string; label?: strin
   return <OpenWorkshop detail={{ sessionId, diff: true }} label={label || "View changes"} />;
 }
 
-function OpenEmbed({ target, label, card }: { target: "terminal" | "devices"; label?: string; card: boolean }) {
+function OpenEmbed({ target, label, card }: { target: "terminal" | "devices" | "marketplace"; label?: string; card: boolean }) {
   const terminal = target === "terminal";
+  const marketplace = target === "marketplace";
   return (
     <Shell
       card={card}
-      icon={terminal ? <Terminal size={12} weight="bold" /> : <Devices size={12} weight="bold" />}
-      label={label || (terminal ? "Open terminal" : "Open devices")}
-      byline={terminal ? "Terminal" : "Devices"}
-      body={terminal ? "Open a terminal on your Mac" : "Open your connected devices"}
-      onClick={() => terminal ? window.dispatchEvent(new CustomEvent(OPEN_TERMINAL_EVENT)) : requestSetup("devices")}
+      icon={marketplace ? <Storefront size={12} weight="bold" /> : terminal ? <Terminal size={12} weight="bold" /> : <Devices size={12} weight="bold" />}
+      label={label || (marketplace ? "Open Marketplace" : terminal ? "Open terminal" : "Open devices")}
+      byline={marketplace ? "Marketplace" : terminal ? "Terminal" : "Devices"}
+      body={marketplace ? "Browse official and community skills, tools, and kits" : terminal ? "Open a terminal on your Mac" : "Open your connected devices"}
+      onClick={() =>
+        marketplace
+          ? requestView("marketplace")
+          : terminal
+            ? window.dispatchEvent(new CustomEvent(OPEN_TERMINAL_EVENT))
+            : requestSetup("devices")
+      }
     />
   );
 }
@@ -957,8 +975,8 @@ function PracticeReportEmbed({ report, label, card }: { report: ReportBrief; lab
   );
 }
 
-const attemptCache = new Map<string, Promise<AttemptCard | null>>();
-const attemptSeen = new Map<string, AttemptCard | null>();
+const attemptCache = new LruCache<string, Promise<AttemptCard | null>>(256);
+const attemptSeen = new LruCache<string, AttemptCard | null>(256);
 if (typeof window !== "undefined")
   window.addEventListener("world-event", (e) => {
     const type = (e as CustomEvent<{ type?: string; payload?: { attempt_id?: unknown } }>).detail?.type;
@@ -1051,9 +1069,8 @@ function ChannelEmbed({ id, label }: { id: string; label?: string }) {
   );
 }
 
-const linkCache = new Map<string, Promise<LinkDetail | null>>();
-const linkSeen = new Map<string, LinkDetail | null>();
-
+const linkCache = new LruCache<string, Promise<LinkDetail | null>>(512);
+const linkSeen = new LruCache<string, LinkDetail | null>(512);
 function linkDetail(url: string): Promise<LinkDetail | null> {
   const hit = linkCache.get(url);
   if (hit) return hit;
@@ -1077,9 +1094,8 @@ function linkDetail(url: string): Promise<LinkDetail | null> {
   return pending;
 }
 
-const linkPictures = new Map<string, "shown" | "failed">();
-const linkPictureRatios = new Map<string, number>();
-
+const linkPictures = new LruCache<string, "shown" | "failed">(512);
+const linkPictureRatios = new LruCache<string, number>(512);
 export function LinkPreview({ url, children }: { url: string; children: ReactNode }) {
   const known = linkSeen.has(url);
   const [detail, setDetail] = useState<LinkDetail | null>(() => linkSeen.get(url) ?? null);
@@ -1456,6 +1472,8 @@ export function EmbedView({ embed, label, card }: { embed: Embed; label?: string
       return <ConnectCard provider={embed.provider} />;
     case "catalog":
       return <CatalogCard slug={embed.slug} />;
+    case "kit":
+      return <KitChatCard token={embed.token} />;
     case "channel":
       return <ChannelEmbed id={embed.id} label={label} />;
     case "slack":

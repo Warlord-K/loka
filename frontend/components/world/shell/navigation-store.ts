@@ -258,6 +258,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const terminalHasTabRef = useRef(false);
   const tabbedTerminalHostRef = useRef(false);
   const [changelogOpen, setChangelogOpen] = useForegroundState(false);
+  const [marketplaceOpen, setMarketplaceOpen] = useForegroundState(false);
   const [folderShop, setFolderShop] = useForegroundState(false);
   const terminalFeature = useFeature("terminal");
   const browserFeature = useFeature("browser");
@@ -393,6 +394,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         setYouOpen(false);
         setFolderShop(false);
         setChangelogOpen(false);
+        setMarketplaceOpen(false);
         setBrowserOpen(false);
         setQuick(false);
         setNotesOpen(false);
@@ -765,6 +767,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
     listsOpen ||
     Boolean(reports) ||
     changelogOpen ||
+    marketplaceOpen ||
     browserOpen ||
     terminalWindowed ||
     youOpen ||
@@ -785,11 +788,13 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         ? "workshop"
         : changelogOpen
           ? "changelog"
-          : browserOpen
-            ? "browser"
-            : loka?.kind === "academy"
-              ? "loka:academy"
-              : listsOpen
+          : marketplaceOpen
+            ? "marketplace"
+            : browserOpen
+              ? "browser"
+              : loka?.kind === "academy"
+                ? "loka:academy"
+                : listsOpen
                 ? "lists"
                 : homeOpen
                       ? "home"
@@ -877,6 +882,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       setHistory(false);
       setHistoryFocus(null);
       setChangelogOpen(false);
+      setMarketplaceOpen(false);
       setBrowserOpen(false);
       moveTerminal("cover");
       clearMessageFocus();
@@ -911,6 +917,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
         setHistory(false);
         setHistoryFocus(null);
       } else if (key === "view:changelog") setChangelogOpen(false);
+      else if (key === "view:marketplace") setMarketplaceOpen(false);
       else if (key === "browser") setBrowserOpen(false);
       else if (key === "terminal") moveTerminal("cover");
       else if (key.startsWith("agent:")) {
@@ -927,6 +934,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
     closePanelsForNavigation();
     commitForeground(() => {
       setChangelogOpen(false);
+      setMarketplaceOpen(false);
       setBrowserOpen(false);
       setFolderShop(false);
       setYouOpen(false);
@@ -961,6 +969,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
     else if (windowKey === "lists") closeLists();
     else if (windowKey === "reports") void closeReports();
     else if (windowKey === "changelog") commitForeground(() => setChangelogOpen(false));
+    else if (windowKey === "marketplace") commitForeground(() => setMarketplaceOpen(false));
     else if (windowKey === "browser") commitForeground(() => setBrowserOpen(false));
     else if (windowKey === "workshop") commitForeground(() => setFolderShop(false));
     else if (windowKey === "you") commitForeground(() => setYouOpen(false));
@@ -1059,6 +1068,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
     else if (action === "notes") openNotes();
     else if (action === "search") openPalette();
     else if (action === "devices") openDevices();
+    else if (action === "marketplace") commitForeground(() => setMarketplaceOpen(true));
     else profileAction(action);
   };
   const openView = (view: ViewTab) => {
@@ -1085,6 +1095,10 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
     }
     if (view === "changelog") {
       commitForeground(() => setChangelogOpen(true));
+      return;
+    }
+    if (view === "marketplace") {
+      commitForeground(() => setMarketplaceOpen(true));
       return;
     }
     if (view === "settings") {
@@ -1341,6 +1355,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
   const closeYou = useCallback(() => commitForeground(() => setYouOpen(false)), [commitForeground]);
   const closeFolderShop = useCallback(() => commitForeground(() => setFolderShop(false)), [commitForeground]);
   const closeChangelog = useCallback(() => commitForeground(() => setChangelogOpen(false)), [commitForeground]);
+  const closeMarketplace = useCallback(() => commitForeground(() => setMarketplaceOpen(false)), [commitForeground]);
   const closeBrowser = useCallback(() => commitForeground(() => setBrowserOpen(false)), [commitForeground]);
   const closeQuick = useCallback(() => commitForeground(() => setQuick(false)), [commitForeground]);
   const closeLoka = useCallback(() => commitForeground(() => setLoka(null)), [commitForeground]);
@@ -1406,7 +1421,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       terminalPresence, terminalOpen, terminalWindowed, ...terminalHost,
       browserOpen, browserFrontRef, terminalBesideRef, browserUrl, setBrowserUrl, browserShow, setBrowserShow,
       sideId, rememberSide, terminalTabShown, terminalHasTabRef, tabbedTerminalHostRef, sideRef,
-      changelogOpen, folderShop, terminalFeature, browserFeature, youOpen, focusSection, setFocusSection,
+      changelogOpen, marketplaceOpen, folderShop, terminalFeature, browserFeature, youOpen, focusSection, setFocusSection,
       paletteOpen, shortcutsOpen, paletteQuery, setPaletteQuery, workbench, closeWorkbench, workbenchCloseNavigation, benchOver,
       chatChannel, chatAgent, agentMessageFocus, setAgentMessageFocus, agentTabRequest, setAgentTabRequest,
       messageJump, setMessageJump, chatFocus, chatChannelFocus, chatLast, rememberChat, chatAgentsRef, recentAgents, recent,
@@ -1424,7 +1439,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       openUsageSheet, openListsSurface, openHistoryForAgent, openNpc, openDialogTarget, injectVoiceToAgent, openVoiceDialog,
       openQuickForCall, openChatSurface, openQuickSurface, openBoardQuestsSurface, openBoardAgentsSurface, openListsKeepSurface,
       openFolderShopSurface, openHomeDefault, closePalette, closePro, closeNotes, closeShortcuts,
-      closeCreatingAgent, closeYou, closeFolderShop, closeChangelog, closeBrowser, closeQuick,
+      closeCreatingAgent, closeYou, closeFolderShop, closeChangelog, closeMarketplace, closeBrowser, closeQuick,
       closeLoka, closeSheet, closeWorkbenchModal, openHistorySession, openHistorySurface, closeHistory, selectBoardView,
       selectBoardTeams, selectReportsTarget, selectPagesReport, selectWorkspacesReport, openSheetAgents, setSheetForeground,
       closeSheetFocus, closeLokaFocus, closeYouFull, closeFolderShopToHistory, openTravelFromMap, openPaletteState,
@@ -1444,7 +1459,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       terminalPresence, terminalOpen, terminalWindowed, terminalHost,
       browserOpen, browserUrl, browserShow,
       sideId, rememberSide,
-      changelogOpen, folderShop, terminalFeature, browserFeature, youOpen, focusSection,
+      changelogOpen, marketplaceOpen, folderShop, terminalFeature, browserFeature, youOpen, focusSection,
       paletteOpen, shortcutsOpen, paletteQuery, workbench, closeWorkbench, benchOver,
       chatChannel, chatAgent, agentMessageFocus, agentTabRequest,
       messageJump, chatFocus, chatChannelFocus, chatLast, rememberChat, recent,
@@ -1460,7 +1475,7 @@ export function useWorldNavigation(deps: WorldNavigationDeps) {
       openUsageSheet, openListsSurface, openHistoryForAgent, openNpc, openDialogTarget, injectVoiceToAgent, openVoiceDialog,
       openQuickForCall, openChatSurface, openQuickSurface, openBoardQuestsSurface, openBoardAgentsSurface, openListsKeepSurface,
       openFolderShopSurface, openHomeDefault, closePalette, closePro, closeNotes, closeShortcuts,
-      closeCreatingAgent, closeYou, closeFolderShop, closeChangelog, closeBrowser, closeQuick,
+      closeCreatingAgent, closeYou, closeFolderShop, closeChangelog, closeMarketplace, closeBrowser, closeQuick,
       closeLoka, closeSheet, closeWorkbenchModal, openHistorySession, openHistorySurface, closeHistory, selectBoardView,
       selectBoardTeams, selectReportsTarget, selectPagesReport, selectWorkspacesReport, openSheetAgents, setSheetForeground,
       closeSheetFocus, closeLokaFocus, closeYouFull, closeFolderShopToHistory, openTravelFromMap, openPaletteState,

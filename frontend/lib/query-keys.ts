@@ -68,6 +68,8 @@ export const qk = {
   skillLibrary: () => ["world", "kit", "skill-library"] as const,
   kitCatalog: () => ["world", "kit", "catalog"] as const,
   sharedKits: () => ["world", "shared-kits"] as const,
+  marketplace: (key = "all") => ["world", "marketplace", key] as const,
+  adminMarketplace: () => ["world", "admin", "marketplace"] as const,
   agent: {
     all: (id: string) => ["world", "agent", id] as const,
     subscriptions: (id: string) => ["world", "agent", id, "subscriptions"] as const,

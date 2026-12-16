@@ -179,8 +179,9 @@ export interface World {
   ambientTime: "dawn" | "day" | "dusk" | "night" | null;
   tiles: Uint8Array;
   solid: Uint8Array;
-  ground: HTMLCanvasElement;
-  waterFrames: HTMLCanvasElement[];
+  ground: HTMLCanvasElement | null;
+  waterFrames: HTMLCanvasElement[] | null;
+  rebuildSurfaces?: () => { ground: HTMLCanvasElement; waterFrames: HTMLCanvasElement[] };
   waterTop: number;
   objects: WorldObject[];
   lights: Light[];
@@ -998,8 +999,14 @@ export function buildWorld(guide: Resident | null, residents: Resident[], items:
     }
   }
 
+  const groundState = r.state();
   const ground = paintGround(tiles, reserved, r, g);
+  const waterState = r.state();
   const waterFrames = paintWater(tiles, r, g);
+  const rebuildSurfaces = () => ({
+    ground: paintGround(tiles, reserved, rng(groundState), g),
+    waterFrames: paintWater(tiles, rng(waterState), g),
+  });
   const spots = findSpots(tiles, solid, reserved, rng(seedOf("hearth-spots")), g, {
     read: hearthReadSpots(),
     board: [[nx, ny + 1, "up"], [nx + 1, ny + 1, "up"], [nx - 1, ny, "right"], [nx + 2, ny, "left"]],
@@ -1022,6 +1029,7 @@ export function buildWorld(guide: Resident | null, residents: Resident[], items:
     solid,
     ground,
     waterFrames,
+    rebuildSurfaces,
     waterTop: g.river - 3,
     objects,
     lights,

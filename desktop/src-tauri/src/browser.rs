@@ -1,5 +1,6 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-
+use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::WebviewWindow;
@@ -13,6 +14,9 @@ pub const EVENT: &str = "loka:browser";
 const HIDDEN_AT: f64 = -20_000.0;
 const PROFILE_MAX: usize = 40;
 const WARM_PROFILES: usize = 2;
+const MAX_HIDDEN_VIEWS: usize = 6;
+const HIDDEN_IDLE_TTL: Duration = Duration::from_secs(10 * 60);
+const HIDDEN_SWEEP_EVERY: Duration = Duration::from_secs(60);
 pub const PANES: u8 = 16;
 const COMMAND_SCHEME: &str = "loka-command";
 const KEYS_SCRIPT: &str = "document.addEventListener('keydown', function (event) { if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'k') { event.preventDefault(); event.stopPropagation(); window.location.href = 'loka-command://palette'; } }, true);";
@@ -308,6 +312,7 @@ struct BrowserState {
     active: Option<String>,
     recent: Vec<String>,
     visible: bool,
+    last_urls: BTreeMap<String, String>,
 }
 
 impl BrowserState {
@@ -339,18 +344,177 @@ impl BrowserState {
     }
 }
 
-type Panes = BTreeMap<u8, BrowserState>;
+#[derive(Clone, Debug)]
+struct ViewEntry {
+    visible: bool,
+    hidden_since: Option<Instant>,
+    last_touched: u64,
+}
 
-static BROWSERS: OnceLock<std::sync::Mutex<Panes>> = OnceLock::new();
+#[derive(Default)]
+struct BrowserPool {
+    panes: BTreeMap<u8, BrowserState>,
+    views: BTreeMap<(u8, String), ViewEntry>,
+    clock_seq: u64,
+}
+
+impl BrowserPool {
+    fn next_seq(&mut self) -> u64 {
+        self.clock_seq += 1;
+        self.clock_seq
+    }
+
+    fn activate(&mut self, pane: u8, profile: &str, now: Instant) -> (Option<String>, Vec<(u8, String)>) {
+        let seq = self.next_seq();
+        let (previous, pane_evicted) = self.panes.entry(pane).or_default().activate(profile);
+        let mut evicted = Vec::new();
+        if let Some(prev) = previous.as_ref().filter(|name| name.as_str() != profile) {
+            if let Some(entry) = self.views.get_mut(&(pane, prev.clone())) {
+                entry.visible = false;
+                entry.hidden_since.get_or_insert(now);
+                entry.last_touched = seq;
+            }
+        }
+        if let Some(old) = pane_evicted {
+            self.views.remove(&(pane, old.clone()));
+            evicted.push((pane, old));
+        }
+        let active_seq = self.next_seq();
+        self.views.insert(
+            (pane, profile.to_string()),
+            ViewEntry { visible: true, hidden_since: None, last_touched: active_seq },
+        );
+        evicted.extend(self.evict_hidden(now));
+        (previous, evicted)
+    }
+
+    fn fail(&mut self, pane: u8, profile: &str, forget: bool, now: Instant) {
+        if let Some(state) = self.panes.get_mut(&pane) {
+            state.fail(profile, forget);
+        }
+        let key = (pane, profile.to_string());
+        if forget {
+            self.views.remove(&key);
+        } else if let Some(entry) = self.views.get_mut(&key) {
+            entry.visible = false;
+            entry.hidden_since.get_or_insert(now);
+        }
+    }
+
+    fn reveal(&mut self, pane: u8) {
+        let seq = self.next_seq();
+        let active = self.panes.get_mut(&pane).and_then(|state| {
+            state.reveal();
+            state.active.clone()
+        });
+        if let Some(profile) = active {
+            if let Some(entry) = self.views.get_mut(&(pane, profile)) {
+                entry.visible = true;
+                entry.hidden_since = None;
+                entry.last_touched = seq;
+            }
+        }
+    }
+
+    fn hide(&mut self, panes: &[u8], now: Instant) -> Vec<(u8, String)> {
+        for &pane in panes {
+            let active = self.panes.get_mut(&pane).and_then(|state| {
+                state.visible = false;
+                state.active.clone()
+            });
+            if let Some(profile) = active {
+                let seq = self.next_seq();
+                if let Some(entry) = self.views.get_mut(&(pane, profile)) {
+                    entry.visible = false;
+                    entry.hidden_since.get_or_insert(now);
+                    entry.last_touched = seq;
+                }
+            }
+        }
+        self.evict_hidden(now)
+    }
+
+    fn evict_hidden(&mut self, now: Instant) -> Vec<(u8, String)> {
+        let mut evicted: Vec<(u8, String)> = self
+            .views
+            .iter()
+            .filter(|(_, entry)| !entry.visible && entry.hidden_since.is_some_and(|at| now.saturating_duration_since(at) >= HIDDEN_IDLE_TTL))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &evicted {
+            self.drop_view(key);
+        }
+        let mut hidden: Vec<(u64, u8, String)> = self
+            .views
+            .iter()
+            .filter(|(_, entry)| !entry.visible)
+            .map(|((pane, profile), entry)| (entry.last_touched, *pane, profile.clone()))
+            .collect();
+        if hidden.len() > MAX_HIDDEN_VIEWS {
+            hidden.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+            let excess = hidden.len() - MAX_HIDDEN_VIEWS;
+            for (_, pane, profile) in hidden.into_iter().take(excess) {
+                let key = (pane, profile);
+                self.drop_view(&key);
+                evicted.push(key);
+            }
+        }
+        evicted
+    }
+
+    fn drop_view(&mut self, key: &(u8, String)) {
+        self.views.remove(key);
+        if let Some(state) = self.panes.get_mut(&key.0) {
+            state.recent.retain(|name| name != &key.1);
+        }
+    }
+
+    fn close_panes(&mut self, panes: &[u8]) -> Vec<(u8, String)> {
+        let mut closed = Vec::new();
+        for &pane in panes {
+            let profiles = self
+                .panes
+                .get_mut(&pane)
+                .map(|state| {
+                    state.active = None;
+                    state.visible = false;
+                    state.last_urls.clear();
+                    std::mem::take(&mut state.recent)
+                })
+                .unwrap_or_default();
+            for profile in profiles {
+                self.views.remove(&(pane, profile.clone()));
+                closed.push((pane, profile));
+            }
+            self.views.retain(|(p, _), _| *p != pane);
+        }
+        closed
+    }
+
+    fn record_url(&mut self, pane: u8, profile: &str, url: &str) {
+        self.panes.entry(pane).or_default().last_urls.insert(profile.to_string(), url.to_string());
+    }
+
+    fn preserved_url(&self, pane: u8, profile: &str) -> Option<String> {
+        self.panes.get(&pane)?.last_urls.get(profile).cloned()
+    }
+
+    fn has_hidden_views(&self) -> bool {
+        self.views.values().any(|entry| !entry.visible)
+    }
+}
+
+static BROWSERS: LazyLock<std::sync::Mutex<BrowserPool>> = LazyLock::new(Default::default);
+static HIDDEN_SWEEPER_RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub fn pane_of(pane: Option<u8>) -> Result<u8, String> {
     let pane = pane.unwrap_or(0);
     if pane < PANES { Ok(pane) } else { Err("Loka keeps at most sixteen browser pages open. Close one to open another.".into()) }
 }
 
-fn with_pane<T>(pane: u8, f: impl FnOnce(&mut BrowserState) -> T) -> Option<T> {
-    let mut panes = BROWSERS.get_or_init(Default::default).lock().ok()?;
-    Some(f(panes.entry(pane).or_default()))
+fn with_pool<T>(f: impl FnOnce(&mut BrowserPool) -> T) -> Option<T> {
+    let mut pool = BROWSERS.lock().ok()?;
+    Some(f(&mut pool))
 }
 
 fn profile_label(profile: &str) -> String {
@@ -364,16 +528,62 @@ pub fn view_label(pane: u8, profile: &str) -> String {
     }
 }
 
-fn activate_profile(pane: u8, profile: &str) -> (Option<String>, Option<String>) {
-    with_pane(pane, |state| state.activate(profile)).unwrap_or((None, None))
+fn activate_profile(pane: u8, profile: &str) -> (Option<String>, Vec<(u8, String)>) {
+    with_pool(|pool| pool.activate(pane, profile, Instant::now())).unwrap_or((None, Vec::new()))
 }
 
 fn fail_activation(pane: u8, profile: &str, forget: bool) {
-    with_pane(pane, |state| state.fail(profile, forget));
+    with_pool(|pool| pool.fail(pane, profile, forget, Instant::now()));
+}
+
+fn record_url(pane: u8, profile: &str, url: &Url) {
+    with_pool(|pool| pool.record_url(pane, profile, url.as_str()));
+}
+
+fn preserved_url(pane: u8, profile: &str) -> Option<String> {
+    with_pool(|pool| pool.preserved_url(pane, profile)).flatten()
+}
+
+fn close_views(app: &AppHandle, views: &[(u8, String)]) {
+    for (pane, profile) in views {
+        if let Some(view) = app.get_webview(&view_label(*pane, profile)) {
+            let _ = view.close();
+        }
+    }
+}
+
+fn ensure_hidden_sweeper(app: &AppHandle) {
+    if !with_pool(|pool| pool.has_hidden_views()).unwrap_or(false) {
+        return;
+    }
+    if HIDDEN_SWEEPER_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(HIDDEN_SWEEP_EVERY).await;
+            let (evicted, keep_running) = with_pool(|pool| {
+                let evicted = pool.evict_hidden(Instant::now());
+                (evicted, pool.has_hidden_views())
+            })
+            .unwrap_or_default();
+            close_views(&app, &evicted);
+            if !keep_running {
+                HIDDEN_SWEEPER_RUNNING.store(false, Ordering::Release);
+                if with_pool(|pool| pool.has_hidden_views()).unwrap_or(false)
+                    && HIDDEN_SWEEPER_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        }
+    });
 }
 
 fn open_profile(pane: u8) -> Option<String> {
-    BROWSERS.get().and_then(|panes| panes.lock().ok().and_then(|panes| panes.get(&pane).and_then(|state| state.active.clone())))
+    BROWSERS.lock().ok().and_then(|pool| pool.panes.get(&pane).and_then(|state| state.active.clone()))
 }
 
 fn current(app: &AppHandle, pane: u8) -> Option<Webview> {
@@ -381,11 +591,8 @@ fn current(app: &AppHandle, pane: u8) -> Option<Webview> {
 }
 
 fn visible_profile(pane: u8) -> Option<String> {
-    BROWSERS.get().and_then(|panes| {
-        panes.lock().ok().and_then(|panes| panes.get(&pane).and_then(|state| if state.visible { state.active.clone() } else { None }))
-    })
+    BROWSERS.lock().ok().and_then(|pool| pool.panes.get(&pane).and_then(|state| if state.visible { state.active.clone() } else { None }))
 }
-
 fn announce(app: &AppHandle, url: &Url, loading: bool, profile: &str, pane: u8) {
     let Some(main) = app.get_webview("main") else { return };
     let Ok(detail) = serde_json::to_string(&PageState { url: url.to_string(), loading, profile: profile.to_string(), pane }) else { return };
@@ -423,7 +630,15 @@ pub fn browser_open(
 ) -> Result<(), String> {
     let pane = pane_of(pane)?;
     let profile = clean_profile(&profile)?;
-    let target = browsable(&url)?;
+    let resuming = resume.unwrap_or(false);
+    let mut target = browsable(&url)?;
+    if resuming {
+        if let Some(saved) = preserved_url(pane, &profile).and_then(|raw| browsable(&raw).ok()) {
+            target = saved;
+        }
+    } else {
+        record_url(pane, &profile, &target);
+    }
     let window = app.get_window("main").ok_or("The Loka window is not open.")?;
     let label = view_label(pane, &profile);
     let (previous, evicted) = activate_profile(pane, &profile);
@@ -432,14 +647,10 @@ pub fn browser_open(
             let _ = view.hide();
         }
     }
-    if let Some(evicted) = evicted {
-        if let Some(view) = app.get_webview(&view_label(pane, &evicted)) {
-            let _ = view.close();
-        }
-    }
+    close_views(&app, &evicted);
+    ensure_hidden_sweeper(&app);
     if let Some(view) = app.get_webview(&label) {
         let result = (|| {
-            let resuming = resume.unwrap_or(false);
             if !resuming {
                 view.navigate(target).map_err(|e| e.to_string())?;
             }
@@ -447,6 +658,7 @@ pub fn browser_open(
             view.show().map_err(|e| e.to_string())?;
             if resuming {
                 if let Ok(url) = view.url() {
+                    record_url(pane, &profile, &url);
                     announce(&app, &url, false, &profile, pane);
                 }
             }
@@ -455,9 +667,11 @@ pub fn browser_open(
         if result.is_err() {
             let _ = view.hide();
             fail_activation(pane, &profile, false);
+            ensure_hidden_sweeper(&app);
         }
         return result;
     }
+    record_url(pane, &profile, &target);
     let loaded = profile.clone();
     let command_profile = profile.clone();
     let new_window_profile = profile.clone();
@@ -478,6 +692,9 @@ pub fn browser_open(
         })
         .on_page_load(move |view, payload| {
             let loading = matches!(payload.event(), PageLoadEvent::Started);
+            if matches!(payload.url().scheme(), "http" | "https") {
+                record_url(pane, &loaded, payload.url());
+            }
             if visible_profile(pane).as_deref() == Some(loaded.as_str()) {
                 announce(view.app_handle(), payload.url(), loading, &loaded, pane);
             }
@@ -513,7 +730,7 @@ pub fn browser_place(app: AppHandle, x: f64, y: f64, width: f64, height: f64, vi
             place(&view, x, y, width, height, viewport)?;
             if reveal.unwrap_or(true) && visible_profile(pane).is_none() {
                 view.show().map_err(|e| e.to_string())?;
-                with_pane(pane, BrowserState::reveal);
+                with_pool(|pool| pool.reveal(pane));
             }
             Ok(())
         }
@@ -530,14 +747,17 @@ fn chosen_panes(pane: Option<u8>) -> Result<Vec<u8>, String> {
 
 #[tauri::command]
 pub fn browser_hide(app: AppHandle, pane: Option<u8>) -> Result<(), String> {
+    let panes = chosen_panes(pane)?;
     let mut hid = false;
-    for pane in chosen_panes(pane)? {
-        with_pane(pane, |state| state.visible = false);
+    for &pane in &panes {
         if let Some(view) = current(&app, pane) {
             view.hide().map_err(|e| e.to_string())?;
             hid = true;
         }
     }
+    let evicted = with_pool(|pool| pool.hide(&panes, Instant::now())).unwrap_or_default();
+    close_views(&app, &evicted);
+    ensure_hidden_sweeper(&app);
     if hid {
         if let Some(main) = app.get_webview("main") {
             let _ = main.set_focus();
@@ -557,7 +777,12 @@ fn ready_view(app: &AppHandle, pane: Option<u8>, profile: Option<String>) -> Res
 #[tauri::command]
 pub fn browser_go(app: AppHandle, url: String, profile: Option<String>, pane: Option<u8>) -> Result<(), String> {
     let target = browsable(&url)?;
-    ready_view(&app, pane, profile)?.navigate(target).map_err(|e| e.to_string())
+    let slot = pane_of(pane)?;
+    let view = ready_view(&app, Some(slot), profile)?;
+    if let Some(active) = open_profile(slot) {
+        record_url(slot, &active, &target);
+    }
+    view.navigate(target).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -615,17 +840,11 @@ pub async fn browser_page(app: AppHandle, profile: Option<String>, pane: Option<
 
 #[tauri::command]
 pub fn browser_close(app: AppHandle, pane: Option<u8>) -> Result<(), String> {
-    for pane in chosen_panes(pane)? {
-        let profiles = with_pane(pane, |state| {
-            state.active = None;
-            state.visible = false;
-            std::mem::take(&mut state.recent)
-        })
-        .unwrap_or_default();
-        for profile in profiles {
-            if let Some(view) = app.get_webview(&view_label(pane, &profile)) {
-                view.close().map_err(|e| e.to_string())?;
-            }
+    let panes = chosen_panes(pane)?;
+    let closed = with_pool(|pool| pool.close_panes(&panes)).unwrap_or_default();
+    for (pane, profile) in closed {
+        if let Some(view) = app.get_webview(&view_label(pane, &profile)) {
+            view.close().map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -743,5 +962,66 @@ mod tests {
         assert!(!queue.take_if_current("Work", e2));
         assert_eq!(queue.cancel("Personal"), Some("personal"));
         assert!(!queue.take_if_current("Personal", e_other));
+    }
+
+    #[test]
+    fn hidden_views_evict_oldest_beyond_lru_cap_and_preserve_urls_without_touching_visible_pane() {
+        let mut pool = BrowserPool::default();
+        let t0 = Instant::now();
+        for pane in 0..8u8 {
+            let url = format!("https://example.com/{pane}");
+            pool.record_url(pane, "Personal", &url);
+            let (_, evicted) = pool.activate(pane, "Personal", t0 + Duration::from_secs(u64::from(pane)));
+            assert!(evicted.is_empty());
+            if pane < 7 {
+                let hidden_evicted = pool.hide(&[pane], t0 + Duration::from_secs(u64::from(pane) + 1));
+                if pane < 6 {
+                    assert!(hidden_evicted.is_empty());
+                } else {
+                    assert_eq!(hidden_evicted, vec![(0, "Personal".to_string())]);
+                }
+            }
+        }
+        assert!(!pool.views.contains_key(&(0, "Personal".to_string())));
+        assert_eq!(pool.preserved_url(0, "Personal").as_deref(), Some("https://example.com/0"));
+        assert!(pool.views.get(&(7, "Personal".to_string())).is_some_and(|entry| entry.visible));
+        assert_eq!(pool.views.values().filter(|entry| !entry.visible).count(), MAX_HIDDEN_VIEWS);
+
+        let (_, evicted_on_touch) = pool.activate(1, "Personal", t0 + Duration::from_secs(20));
+        assert!(evicted_on_touch.is_empty());
+        let evicted_after_hide = pool.hide(&[1], t0 + Duration::from_secs(21));
+        assert!(evicted_after_hide.is_empty());
+
+        pool.record_url(8, "Personal", "https://example.com/8");
+        pool.activate(8, "Personal", t0 + Duration::from_secs(22));
+        let evicted_next = pool.hide(&[8], t0 + Duration::from_secs(23));
+        assert_eq!(evicted_next, vec![(2, "Personal".to_string())], "recently used pane 1 stays hot while oldest pane 2 evicts");
+        assert_eq!(pool.preserved_url(2, "Personal").as_deref(), Some("https://example.com/2"));
+        assert!(pool.views.contains_key(&(7, "Personal".to_string())), "visible pane 7 is never evicted");
+    }
+
+    #[test]
+    fn hidden_views_evict_after_idle_ttl_while_visible_pane_stays_alive() {
+        let mut pool = BrowserPool::default();
+        let t0 = Instant::now();
+        pool.record_url(0, "Personal", "https://docs.example.com/a");
+        pool.activate(0, "Personal", t0);
+        pool.hide(&[0], t0 + Duration::from_secs(5));
+
+        pool.record_url(1, "Work", "https://docs.example.com/b");
+        pool.activate(1, "Work", t0 + Duration::from_secs(10));
+
+        assert!(pool.evict_hidden(t0 + Duration::from_secs(5) + HIDDEN_IDLE_TTL - Duration::from_secs(1)).is_empty());
+        assert!(pool.has_hidden_views());
+
+        let expired = pool.evict_hidden(t0 + Duration::from_secs(5) + HIDDEN_IDLE_TTL);
+        assert_eq!(expired, vec![(0, "Personal".to_string())]);
+        assert!(!pool.has_hidden_views());
+        assert!(pool.views.contains_key(&(1, "Work".to_string())));
+        assert_eq!(pool.preserved_url(0, "Personal").as_deref(), Some("https://docs.example.com/a"));
+
+        pool.activate(0, "Personal", t0 + Duration::from_secs(700));
+        assert!(pool.views.get(&(0, "Personal".to_string())).is_some_and(|entry| entry.visible));
+        assert_eq!(pool.preserved_url(0, "Personal").as_deref(), Some("https://docs.example.com/a"));
     }
 }

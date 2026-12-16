@@ -151,10 +151,10 @@ export function Lightbox({ items, start = 0, onClose }: { items: Attachment[]; s
         >
           {isVideo(item.mime) ? (
             <div className="grid min-h-0 w-full flex-1 place-items-center @container-size" onClick={(e) => e.target === e.currentTarget && onClose()}>
-              <VideoPlayer key={url} src={url} name={item.name || "Video"} keys={zoomKeys} fit />
+              <VideoPlayer key={url} src={showUrl(item)} name={item.name || "Video"} keys={zoomKeys} fit />
             </div>
           ) : (
-            <ZoomableImage key={url} src={url} alt={item.name || "Picture"} keys={zoomKeys} onDismiss={onClose} />
+            <ZoomableImage key={url} src={showUrl(item)} alt={item.name || "Picture"} keys={zoomKeys} onDismiss={onClose} />
           )}
         </motion.div>
         <ImageMenu at={menu.at} image={menu.image} onClose={menu.close} className="z-100!" />
@@ -238,6 +238,41 @@ function rememberDims(url: string, ratio: number, naturalW?: number): void {
   }
 }
 
+const LOCAL_MAX = 48;
+const LOCAL_MEDIA = new Map<string, string>();
+
+export function keepLocalMedia(item: Attachment, blobUrl: string): void {
+  const prior = LOCAL_MEDIA.get(item.id);
+  if (prior && prior !== blobUrl) URL.revokeObjectURL(prior);
+  LOCAL_MEDIA.delete(item.id);
+  LOCAL_MEDIA.set(item.id, blobUrl);
+  while (LOCAL_MEDIA.size > LOCAL_MAX) {
+    const [oldId, oldUrl] = LOCAL_MEDIA.entries().next().value as [string, string];
+    LOCAL_MEDIA.delete(oldId);
+    URL.revokeObjectURL(oldUrl);
+  }
+  if (!isImage(item.mime) || typeof Image === "undefined") return;
+  const probe = new Image();
+  probe.src = blobUrl;
+  void probe
+    .decode()
+    .then(() => {
+      if (probe.naturalWidth && probe.naturalHeight) rememberDims(mediaUrl(item), probe.naturalWidth / probe.naturalHeight, probe.naturalWidth);
+    })
+    .catch(() => {});
+}
+
+export function dropLocalMedia(id: string): void {
+  const url = LOCAL_MEDIA.get(id);
+  if (!url) return;
+  LOCAL_MEDIA.delete(id);
+  URL.revokeObjectURL(url);
+}
+
+export const isLocalMedia = (id: string, blobUrl: string) => LOCAL_MEDIA.get(id) === blobUrl;
+
+export const showUrl = (a: Attachment) => LOCAL_MEDIA.get(a.id) ?? mediaUrl(a);
+
 function clampRatio(ratio: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, ratio));
 }
@@ -289,14 +324,16 @@ export function ZoomImage({ src, alt, className }: { src: string; alt: string; c
 
 function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; single: boolean }) {
   const url = mediaUrl(item);
+  const [local] = useState(() => LOCAL_MEDIA.get(item.id) ?? null);
+  const src = local ?? url;
   const hostRef = useRef<HTMLDivElement>(null);
   const near = useNearViewport(hostRef);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(() => Boolean(local && MEDIA_DIMS.get(url)));
   const [dims, setDims] = useState<MediaDims | undefined>(() => MEDIA_DIMS.get(url));
   const menu = useImageMenu();
   useEffect(() => {
-    if (!near && dims) setLoaded(false);
-  }, [near, dims]);
+    if (!near && dims && !local) setLoaded(false);
+  }, [near, dims, local]);
   const measure = (el: HTMLImageElement | null) => {
     if (!el?.complete || !el.naturalWidth || !el.naturalHeight) return;
     setLoaded(true);
@@ -314,7 +351,7 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
   const displayRatio = dims ? clampRatio(dims.ratio, 0.35, 6) : undefined;
   const smallCap = dims?.naturalW && dims.naturalW < 256 ? Math.max(4, dims.naturalW / 16) : maxW;
   const tileWidth = displayRatio ? Math.max(4.5, Math.min(maxW, smallCap, maxH * displayRatio)) : undefined;
-  const showImg = near || !dims;
+  const showImg = near || !dims || Boolean(local);
   const name = item.name || "picture";
   return (
     <div
@@ -349,13 +386,13 @@ function Tile({ item, onOpen, single }: { item: Attachment; onOpen: () => void; 
     >
       {showImg && (
         <img
-          src={url}
+          src={src}
           alt={item.name || "Attached picture"}
-          loading="lazy"
+          loading={local ? "eager" : "lazy"}
           decoding="async"
           onLoad={(e) => measure(e.currentTarget)}
           ref={measure}
-          className={cn("block h-full w-full object-contain", loaded ? "animate-w-fade" : "opacity-0")}
+          className={cn("block h-full w-full object-contain", local ? null : loaded ? "animate-w-fade" : "opacity-0")}
         />
       )}
     </button>
@@ -403,7 +440,7 @@ function VideoTile({ item, url, single, onOpen }: { item: Attachment; url: strin
         )}
       >
         <PreviewVideo
-          src={url}
+          src={showUrl(item)}
           onDuration={setDuration}
           onRatio={(r) => {
             rememberDims(url, r);
@@ -441,7 +478,7 @@ export function MediaGrid({ items, collapsed }: { items: Attachment[]; collapsed
           {!open && (
             <span className="flex -space-x-2">
               {thumbs.map((a) => (
-                <img key={a.id} src={mediaUrl(a)} alt="" loading="lazy" className="size-6 rounded border border-w-ink bg-w-paper object-cover" />
+                <img key={a.id} src={showUrl(a)} alt="" loading="lazy" className="size-6 rounded border border-w-ink bg-w-paper object-cover" />
               ))}
               {thumbs.length === 0 && <FilmStrip size={16} weight="duotone" />}
             </span>

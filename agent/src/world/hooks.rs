@@ -72,6 +72,10 @@ pub struct PersistentStopState<'a> {
     pub verify_passed: Option<bool>,
     pub verify_detail: Option<&'a str>,
     pub consecutive_non_improving: usize,
+    pub latest_eval_verdict: Option<&'a str>,
+    pub eval_stall_streak: usize,
+    pub best_git_sha: Option<&'a str>,
+    pub quality_floor_met: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -498,15 +502,43 @@ impl StopHook for PersistentVerifyStopHook {
         if p.attempt_num >= p.max_attempts {
             return None;
         }
-        let challenge_assumptions =
-            p.consecutive_non_improving >= loka_shared::persistent_reasoning::ASSUMPTION_CHALLENGE_STREAK;
+        let challenge_assumptions = p.consecutive_non_improving
+            >= loka_shared::persistent_reasoning::ASSUMPTION_CHALLENGE_STREAK
+            || p.eval_stall_streak >= loka_shared::persistent_reasoning::EVAL_STALL_BUCKET_STREAK;
+        let mut eval_notes: Vec<String> = Vec::new();
+        if let Some(verdict) = p
+            .latest_eval_verdict
+            .filter(|v| matches!(*v, "overfit" | "within_noise" | "below_floor"))
+        {
+            let target_ref = p
+                .best_git_sha
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("commit {}", s.chars().take(12).collect::<String>()))
+                .unwrap_or_else(|| "the previous best commit".to_string());
+            eval_notes.push(format!(
+                "Eval guard flagged the latest checkpoint as {verdict}: revert to {target_ref} before testing the next hypothesis."
+            ));
+        }
+        if p.eval_stall_streak >= loka_shared::persistent_reasoning::EVAL_STALL_BUCKET_STREAK {
+            eval_notes.push(format!(
+                "Eval stall detected ({} rounds without held-out test gain): pause edits, bucket remaining train failures by root cause (never inspect held-out test inputs), and switch to a new structural hypothesis.",
+                p.eval_stall_streak
+            ));
+        }
+        let eval_suffix = if eval_notes.is_empty() {
+            String::new()
+        } else {
+            format!("\n{}", eval_notes.join("\n"))
+        };
         let parsed = prompts::parse_report(merged_output);
         match parsed.as_ref().and_then(|r| r.status.as_deref()) {
             Some("blocked") => None,
             Some("done") => {
                 let verify_ok = p.verify_passed.unwrap_or(true);
                 let min_ok = p.attempt_num >= p.min_attempts;
-                if verify_ok && min_ok {
+                let floor_ok = p.quality_floor_met.unwrap_or(true);
+                if verify_ok && min_ok && floor_ok {
                     return None;
                 }
                 let mut reasons = Vec::new();
@@ -524,6 +556,12 @@ impl StopHook for PersistentVerifyStopHook {
                         p.attempt_num, p.min_attempts
                     ));
                 }
+                if !floor_ok {
+                    reasons.push(
+                        "Best held-out test score has not met quality_floor yet; keep iterating to clear the floor or submit status blocked if it cannot be reached.".to_string()
+                    );
+                }
+                reasons.extend(eval_notes);
                 Some(StopDecision::ContinuePersistent {
                     feedback: reasons.join("\n"),
                     challenge_assumptions,
@@ -543,7 +581,7 @@ impl StopHook for PersistentVerifyStopHook {
                 };
                 Some(StopDecision::ContinuePersistent {
                     feedback: format!(
-                        "[persistent reasoning slice continuation]{remaining}\nContinue from your Reasoning Ledger and current worktree state. Test your next plan, record progress with reasoning_checkpoint, and call submit_report with status done only once every check passes.{detail}"
+                        "[persistent reasoning slice continuation]{remaining}\nContinue from your Reasoning Ledger and current worktree state. Test your next plan, record progress with reasoning_checkpoint, and call submit_report with status done only once every check passes.{detail}{eval_suffix}"
                     ),
                     challenge_assumptions,
                 })
@@ -963,6 +1001,10 @@ mod tests {
                 verify_passed: Some(false),
                 verify_detail: Some("test_foo failed"),
                 consecutive_non_improving: 2,
+                latest_eval_verdict: None,
+                eval_stall_streak: 0,
+                best_git_sha: None,
+                quality_floor_met: None,
             }),
         });
         assert!(matches!(
@@ -990,6 +1032,10 @@ mod tests {
                 verify_passed: Some(true),
                 verify_detail: Some("all tests passed"),
                 consecutive_non_improving: 0,
+                latest_eval_verdict: None,
+                eval_stall_streak: 0,
+                best_git_sha: None,
+                quality_floor_met: None,
             }),
         });
         assert_eq!(verified_done.decision, StopDecision::Complete(StopReason::SubmittedReport));
@@ -1012,6 +1058,10 @@ mod tests {
                 verify_passed: Some(false),
                 verify_detail: Some("failing"),
                 consecutive_non_improving: 2,
+                latest_eval_verdict: None,
+                eval_stall_streak: 0,
+                best_git_sha: None,
+                quality_floor_met: None,
             }),
         });
         assert_eq!(cap_hit.decision, StopDecision::Complete(StopReason::SubmittedReport));
@@ -1034,8 +1084,106 @@ mod tests {
                 verify_passed: None,
                 verify_detail: None,
                 consecutive_non_improving: 0,
+                latest_eval_verdict: None,
+                eval_stall_streak: 0,
+                best_git_sha: None,
+                quality_floor_met: None,
             }),
         });
         assert_eq!(paused_wait.decision, StopDecision::Complete(StopReason::YieldedToWait));
+    }
+
+    #[test]
+    fn persistent_stop_hook_emits_eval_revert_stall_and_floor_guidance() {
+        let pipeline = HookPipeline::default_loka(Arc::new(RepeatFailureTracker::new()));
+        let task_session = sample_session("task", "active", None);
+        let done_report = json!({ "status": "done", "summary": "Finished." });
+
+        let overfit_cont = pipeline.run_stop(&StopCtx {
+            kind: "task",
+            session: &task_session,
+            output: "Completed round 3.",
+            submitted_report: None,
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+            persistent: Some(PersistentStopState {
+                attempt_num: 3,
+                min_attempts: 2,
+                max_attempts: 10,
+                deadline_remaining_secs: Some(3600),
+                paused: false,
+                cap_breached: false,
+                verify_passed: Some(true),
+                verify_detail: None,
+                consecutive_non_improving: 1,
+                latest_eval_verdict: Some("overfit"),
+                eval_stall_streak: 2,
+                best_git_sha: Some("good222233334444"),
+                quality_floor_met: Some(true),
+            }),
+        });
+        assert!(matches!(
+            overfit_cont.decision,
+            StopDecision::ContinuePersistent { ref feedback, challenge_assumptions: true }
+                if feedback.contains("revert to commit good22223333")
+                    && feedback.contains("bucket remaining train failures")
+        ));
+
+        let below_floor_done = pipeline.run_stop(&StopCtx {
+            kind: "task",
+            session: &task_session,
+            output: "Done.",
+            submitted_report: Some(&done_report),
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+            persistent: Some(PersistentStopState {
+                attempt_num: 3,
+                min_attempts: 2,
+                max_attempts: 10,
+                deadline_remaining_secs: Some(3600),
+                paused: false,
+                cap_breached: false,
+                verify_passed: Some(true),
+                verify_detail: None,
+                consecutive_non_improving: 1,
+                latest_eval_verdict: Some("below_floor"),
+                eval_stall_streak: 1,
+                best_git_sha: None,
+                quality_floor_met: Some(false),
+            }),
+        });
+        assert!(matches!(
+            below_floor_done.decision,
+            StopDecision::ContinuePersistent { ref feedback, .. }
+                if feedback.contains("quality_floor")
+        ));
+
+        let reverted_clean_done = pipeline.run_stop(&StopCtx {
+            kind: "task",
+            session: &task_session,
+            output: "Done.",
+            submitted_report: Some(&done_report),
+            submitted_verdict: None,
+            yielded_to_wait: false,
+            pr_merged: false,
+            persistent: Some(PersistentStopState {
+                attempt_num: 3,
+                min_attempts: 2,
+                max_attempts: 10,
+                deadline_remaining_secs: Some(3600),
+                paused: false,
+                cap_breached: false,
+                verify_passed: Some(true),
+                verify_detail: None,
+                consecutive_non_improving: 1,
+                latest_eval_verdict: Some("overfit"),
+                eval_stall_streak: 1,
+                best_git_sha: Some("good222233334444"),
+                quality_floor_met: Some(true),
+            }),
+        });
+        assert_eq!(reverted_clean_done.decision, StopDecision::Complete(StopReason::SubmittedReport));
     }
 }

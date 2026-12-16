@@ -618,6 +618,11 @@ pub fn build_registry() -> ContractRegistry {
         checks_total: 5,
         active_cli: Some("claude".into()),
         active_model: Some("sonnet".into()),
+        best_train_score: Some(0.94),
+        best_test_score: Some(0.92),
+        noise_band: Some(0.02),
+        quality_floor: Some(0.85),
+        eval_verdict: Some("improved".into()),
     };
     let persistent_summary_min = crate::persistent_reasoning::PersistentSummary {
         attempt_num: 0,
@@ -629,6 +634,11 @@ pub fn build_registry() -> ContractRegistry {
         checks_total: 0,
         active_cli: None,
         active_model: None,
+        best_train_score: None,
+        best_test_score: None,
+        noise_band: None,
+        quality_floor: None,
+        eval_verdict: None,
     };
     let reasoning_state_pop = crate::persistent_reasoning::ReasoningState {
         task_id,
@@ -648,6 +658,11 @@ pub fn build_registry() -> ContractRegistry {
         updated_by_cli: Some("claude".into()),
         updated_by_model: Some("sonnet".into()),
         updated_at: updated,
+        best_train_score: Some(0.94),
+        best_test_score: Some(0.92),
+        noise_band: Some(0.02),
+        quality_floor: Some(0.85),
+        latest_eval_verdict: Some("improved".into()),
     };
     let reasoning_state_min = crate::persistent_reasoning::ReasoningState {
         task_id,
@@ -667,6 +682,11 @@ pub fn build_registry() -> ContractRegistry {
         updated_by_cli: None,
         updated_by_model: None,
         updated_at: created,
+        best_train_score: None,
+        best_test_score: None,
+        noise_band: None,
+        quality_floor: None,
+        latest_eval_verdict: None,
     };
     let reasoning_attempt_pop = crate::persistent_reasoning::ReasoningAttempt {
         id: fixed_uuid(91),
@@ -686,6 +706,11 @@ pub fn build_registry() -> ContractRegistry {
         cost_usd: 0.42,
         duration_secs: 95,
         created_at: updated,
+        train_score: Some(0.94),
+        test_score: Some(0.92),
+        noise_band: Some(0.02),
+        quality_floor: Some(0.85),
+        eval_verdict: Some("improved".into()),
     };
     let reasoning_attempt_min = crate::persistent_reasoning::ReasoningAttempt {
         id: fixed_uuid(92),
@@ -705,6 +730,11 @@ pub fn build_registry() -> ContractRegistry {
         cost_usd: 0.0,
         duration_secs: 0,
         created_at: created,
+        train_score: None,
+        test_score: None,
+        noise_band: None,
+        quality_floor: None,
+        eval_verdict: None,
     };
     let task_pop = TaskBrief {
         id: task_id,
@@ -3163,6 +3193,11 @@ pub fn build_registry() -> ContractRegistry {
                 FieldSpec::req("checks_total", "number", JsonKind::Number),
                 FieldSpec::req_null("active_cli", "string", JsonKind::String),
                 FieldSpec::req_null("active_model", "string", JsonKind::String),
+                FieldSpec::opt_null("best_train_score", "number", JsonKind::Number),
+                FieldSpec::opt_null("best_test_score", "number", JsonKind::Number),
+                FieldSpec::opt_null("noise_band", "number", JsonKind::Number),
+                FieldSpec::opt_null("quality_floor", "number", JsonKind::Number),
+                FieldSpec::opt_null("eval_verdict", "string", JsonKind::String),
             ],
             populated: serde_json::to_value(&persistent_summary_pop).unwrap(),
             minimal: serde_json::to_value(&persistent_summary_min).unwrap(),
@@ -3188,6 +3223,11 @@ pub fn build_registry() -> ContractRegistry {
                 FieldSpec::req_null("updated_by_cli", "string", JsonKind::String),
                 FieldSpec::req_null("updated_by_model", "string", JsonKind::String),
                 FieldSpec::req("updated_at", "string", JsonKind::String),
+                FieldSpec::opt_null("best_train_score", "number", JsonKind::Number),
+                FieldSpec::opt_null("best_test_score", "number", JsonKind::Number),
+                FieldSpec::opt_null("noise_band", "number", JsonKind::Number),
+                FieldSpec::opt_null("quality_floor", "number", JsonKind::Number),
+                FieldSpec::opt_null("latest_eval_verdict", "string", JsonKind::String),
             ],
             populated: serde_json::to_value(&reasoning_state_pop).unwrap(),
             minimal: serde_json::to_value(&reasoning_state_min).unwrap(),
@@ -3213,6 +3253,11 @@ pub fn build_registry() -> ContractRegistry {
                 FieldSpec::req("cost_usd", "number", JsonKind::Number),
                 FieldSpec::req("duration_secs", "number", JsonKind::Number),
                 FieldSpec::req("created_at", "string", JsonKind::String),
+                FieldSpec::opt_null("train_score", "number", JsonKind::Number),
+                FieldSpec::opt_null("test_score", "number", JsonKind::Number),
+                FieldSpec::opt_null("noise_band", "number", JsonKind::Number),
+                FieldSpec::opt_null("quality_floor", "number", JsonKind::Number),
+                FieldSpec::opt_null("eval_verdict", "string", JsonKind::String),
             ],
             populated: serde_json::to_value(&reasoning_attempt_pop).unwrap(),
             minimal: serde_json::to_value(&reasoning_attempt_min).unwrap(),

@@ -124,6 +124,7 @@ export function OfflineBanner({
   const bodyKey = back ? "back" : !network ? "network" : recovering ? "recovering" : "server";
   return (
     <MotionConfig reducedMotion="user">
+      {phase !== "hidden" && <span hidden data-over-search="" />}
       <AnimatePresence mode="wait" initial={false}>
         {phase !== "hidden" && (
           <motion.div

@@ -1,16 +1,146 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type InputHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
 import { AnimatePresence, LayoutGroup, motion, useAnimate, useReducedMotion, type Transition } from "motion/react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { CaretRight, CaretUpDown, Check, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
-import { CHUNKY, FIELD, FIELD_FOCUS, MENU, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF } from "./styles";
+import { CHUNKY, FIELD, FIELD_FOCUS, FOCUS, MENU, SEGMENT, SEGMENT_ITEM, SEGMENT_OFF } from "./styles";
 import { COLLAPSIBLE_CLOSE, COLLAPSIBLE_OPEN, EASE_COLLAPSIBLE, SEGMENT_SPRING } from "./motion";
 import Glide from "./glide";
 import { SearchPicker, type SearchPickerGroup } from "./search-picker";
 
 export { MENU } from "./styles";
+
+const CHECK_FILL = {
+  teal: "checked:border-w-teal checked:bg-w-teal",
+  alert: "checked:border-w-alert checked:bg-w-alert",
+  danger: "checked:border-w-danger checked:bg-w-danger",
+};
+
+export function Checkbox({
+  tone = "teal",
+  size = "md",
+  className,
+  ref,
+  ...rest
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "size"> & { tone?: keyof typeof CHECK_FILL; size?: "sm" | "md"; ref?: Ref<HTMLInputElement> }) {
+  return (
+    <span className={cn("relative inline-grid shrink-0 place-items-center *:col-start-1 *:row-start-1", size === "sm" ? "size-3.5" : "size-4", className)}>
+      <input
+        ref={ref}
+        type="checkbox"
+        {...rest}
+        className={cn(
+          "peer m-0 size-full cursor-pointer appearance-none rounded-[0.3125rem] border-[1.5px] border-w-line2 bg-w-field shadow-[inset_0_1px_1px_rgb(var(--w-ink)/0.05)] transition-[background-color,border-color] duration-150 ease-w-out hover:border-w-faint disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none",
+          CHECK_FILL[tone],
+          FOCUS,
+        )}
+      />
+      <Check
+        aria-hidden
+        weight="bold"
+        className={cn(
+          "pointer-events-none scale-50 opacity-0 transition-[opacity,scale] duration-150 ease-w-out peer-checked:scale-100 peer-checked:opacity-100 motion-reduce:transition-none",
+          size === "sm" ? "size-2.5" : "size-3",
+          tone === "teal" ? "text-w-strong" : "text-w-paper",
+        )}
+      />
+    </span>
+  );
+}
+
+export function Slider({
+  value,
+  min = 0,
+  max = 100,
+  step = 1,
+  onChange,
+  className,
+  ...rest
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "onChange" | "min" | "max" | "step"> & {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  onChange: (value: number) => void;
+}) {
+  const pct = max > min ? Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100)) : 0;
+  return (
+    <input
+      type="range"
+      {...rest}
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      style={{ "--fill": `${pct}%` } as React.CSSProperties}
+      className={cn(
+        "h-4 min-w-0 cursor-pointer appearance-none bg-transparent outline-hidden disabled:cursor-not-allowed disabled:opacity-50",
+        "[&::-webkit-slider-runnable-track]:h-1.5 [&::-webkit-slider-runnable-track]:rounded-sm [&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,rgb(var(--w-teal))_var(--fill),rgb(var(--w-line2))_var(--fill))]",
+        "[&::-moz-range-track]:h-1.5 [&::-moz-range-track]:rounded-sm [&::-moz-range-track]:bg-w-line2 [&::-moz-range-progress]:h-1.5 [&::-moz-range-progress]:rounded-sm [&::-moz-range-progress]:bg-w-teal",
+        "[&::-webkit-slider-thumb]:-mt-1.25 [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-[0.3125rem] [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-w-ink [&::-webkit-slider-thumb]:bg-w-paper [&::-webkit-slider-thumb]:shadow-[0_2px_0_rgb(var(--w-ink))] [&::-webkit-slider-thumb]:transition-transform [&::-webkit-slider-thumb]:duration-150 active:[&::-webkit-slider-thumb]:scale-110 focus-visible:[&::-webkit-slider-thumb]:shadow-[0_0_0_3px_rgb(var(--w-teal)/0.35)]",
+        "[&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-[0.3125rem] [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-w-ink [&::-moz-range-thumb]:bg-w-paper",
+        className,
+      )}
+    />
+  );
+}
+
+export function TextArea({
+  minRows = 3,
+  maxRows = 14,
+  className,
+  ref,
+  onInput,
+  ...rest
+}: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "rows"> & { minRows?: number; maxRows?: number; ref?: Ref<HTMLTextAreaElement> }) {
+  const own = useRef<HTMLTextAreaElement | null>(null);
+  const fit = useCallback(() => {
+    const el = own.current;
+    if (!el) return;
+    const style = getComputedStyle(el);
+    const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.4 || 20;
+    const chrome = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    const min = line * minRows + chrome;
+    const max = line * maxRows + chrome;
+    el.style.height = "auto";
+    const full = el.scrollHeight + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    el.style.height = `${Math.min(max, Math.max(min, full))}px`;
+    el.style.overflowY = full > max + 1 ? "auto" : "hidden";
+  }, [minRows, maxRows]);
+  useLayoutEffect(fit, [fit, rest.value]);
+  useEffect(() => {
+    const el = own.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fit();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [fit]);
+  const setRef = (el: HTMLTextAreaElement | null) => {
+    own.current = el;
+    if (typeof ref === "function") ref(el);
+    else if (ref) ref.current = el;
+  };
+  return (
+    <textarea
+      ref={setRef}
+      rows={minRows}
+      onInput={(e) => {
+        fit();
+        onInput?.(e);
+      }}
+      {...rest}
+      className={cn("resize-none", className)}
+    />
+  );
+}
 
 const TRIGGER =
   `group inline-flex min-w-0 items-center justify-between gap-2 px-2.5 text-left text-w-sm outline-hidden ${FIELD} ${FIELD_FOCUS} data-[state=open]:border-w-teal data-[state=open]:shadow-[0_0_0_3px_rgb(var(--w-teal)/0.2)] data-placeholder:text-w-faint disabled:pointer-events-none disabled:opacity-50`;

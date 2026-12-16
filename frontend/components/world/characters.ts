@@ -521,6 +521,23 @@ function frameWith(look: LokaLook, dir: "down" | "up" | "side", legs: string[], 
 const SHEET_CACHE_MAX = 128;
 const sheetCache = new Map<string, CharacterSheet>();
 
+function releaseSheet(sheet: CharacterSheet): void {
+  const seen = new Set<HTMLCanvasElement>();
+  for (const frames of [sheet.down, sheet.up, sheet.left, sheet.right]) {
+    for (const canvas of frames) {
+      if (seen.has(canvas)) continue;
+      seen.add(canvas);
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+}
+
+export function clearSheetCache(): void {
+  for (const sheet of sheetCache.values()) releaseSheet(sheet);
+  sheetCache.clear();
+}
+
 function sheetKey(look: LokaLook): string {
   return JSON.stringify([
     look.body ?? "",
@@ -568,7 +585,11 @@ export function buildSheet(look: LokaLook): CharacterSheet {
   sheetCache.set(key, sheet);
   if (sheetCache.size > SHEET_CACHE_MAX) {
     const oldest = sheetCache.keys().next().value;
-    if (oldest !== undefined) sheetCache.delete(oldest);
+    if (oldest !== undefined) {
+      const evicted = sheetCache.get(oldest);
+      sheetCache.delete(oldest);
+      if (evicted) releaseSheet(evicted);
+    }
   }
   return sheet;
 }

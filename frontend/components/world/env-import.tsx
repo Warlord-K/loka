@@ -8,6 +8,7 @@ import { MAX_IMPORT_BYTES, importProblem, parseDotenv, type DotenvEntry } from "
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
 import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, INPUT, MODAL, PILL_NEUTRAL, PILL_WARN, SCRIM } from "./styles";
 import { CLOSE_BTN } from "./settings-shell";
+import { TextArea, Checkbox } from "./controls";
 
 type Group = "fresh" | "overwrite" | "invalid";
 
@@ -125,7 +126,9 @@ export function EnvImportDialog({
         <p className="text-w-xs text-w-text2">
           Paste NAME=value lines. Values are encrypted when saved, never shown again, and never kept in this browser.
         </p>
-        <textarea
+        <TextArea
+          minRows={5}
+          maxRows={20}
           aria-label=".env contents"
           autoFocus
           autoComplete="off"
@@ -134,8 +137,7 @@ export function EnvImportDialog({
           spellCheck={false}
           data-1p-ignore
           data-lpignore="true"
-          rows={Math.min(10, Math.max(5, text.split("\n").length + 1))}
-          className={cn(INPUT, "w-full shrink-0 resize-y font-mono text-w-xs leading-snug")}
+          className={cn(INPUT, "w-full shrink-0 font-mono text-w-xs leading-snug")}
           placeholder={PLACEHOLDER}
           value={text}
           disabled={busy}
@@ -172,14 +174,12 @@ export function EnvImportDialog({
                       return (
                         <li key={entry.name} className="rounded-md border border-w-line bg-w-field/70 px-2 py-1.5 text-w-sm">
                           <label htmlFor={id} className={cn("flex items-center gap-2", key === "invalid" ? "cursor-not-allowed opacity-80" : "cursor-pointer")}>
-                            <input
+                            <Checkbox
                               id={id}
-                              type="checkbox"
-                              className="h-4 w-4 shrink-0 accent-w-teal"
                               checked={isPicked(entry)}
                               disabled={busy || key === "invalid"}
                               onChange={(e) => setPicks((current) => ({ ...current, [entry.name]: e.target.checked }))}
-                            />
+ />
                             <b className="min-w-0 truncate font-mono text-w-strong">{entry.name}</b>
                             <span aria-label="Value hidden" className="min-w-0 flex-1 truncate font-mono tracking-wider text-w-muted">
                               {dots(entry.value)}

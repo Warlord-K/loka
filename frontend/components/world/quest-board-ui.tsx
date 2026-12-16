@@ -19,6 +19,7 @@ import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_NEUTRAL, PILL_WARN, INPUT
 import { Shimmer } from "./work-ui";
 import { EntityPicker } from "./entity-picker";
 import { UiCard } from "./lazy";
+import { TextArea } from "./controls";
 
 export type AnswerCard = (card: AgentMessage, text: string) => Promise<boolean>;
 
@@ -335,9 +336,10 @@ export function ChangeThis({ onSend, label = "Change this" }: { onSend: (text: s
         });
       }}
     >
-      <textarea
+      <TextArea
+        minRows={2}
+        maxRows={6}
         autoFocus
-        rows={2}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
@@ -349,7 +351,7 @@ export function ChangeThis({ onSend, label = "Change this" }: { onSend: (text: s
         }}
         aria-label="What should it be instead?"
         placeholder="What should it be instead?"
-        className={cn(INPUT, "resize-none")}
+        className={INPUT}
       />
       <button type="submit" disabled={!text.trim() || busy} className={BTN_PRIMARY_SM}>
         {busy ? <Shimmer>Sending</Shimmer> : "Send"}

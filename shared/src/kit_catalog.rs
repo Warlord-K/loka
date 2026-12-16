@@ -543,6 +543,18 @@ pub const CATALOG: &[CatalogSpec] = &[
         payload: CatalogPayload::BuiltinSkill("goal-kit"),
     },
     CatalogSpec {
+        slug: "eval-hillclimb",
+        name: "Eval & Hillclimb",
+        kind: CatalogItemKind::Skill,
+        category: CatalogCategory::Engineering,
+        summary: "Build real-data binary evals and hillclimb prompts, skills, agents, or model cost and latency with overfit and noise guards.",
+        tags: &["eval", "hillclimb", "benchmark", "prompts", "skills", "classifier", "grader", "overfit", "latency", "cost", "tuning", "quality"],
+        auth_kind: CatalogAuthKind::None,
+        required_keys: &[],
+        connector_provider: None,
+        payload: CatalogPayload::BuiltinSkill("eval-hillclimb"),
+    },
+    CatalogSpec {
         slug: "code-review",
         name: "Code Review Playbook",
         kind: CatalogItemKind::Skill,
@@ -670,18 +682,26 @@ fn word_match_score(term: &str, word: &str) -> u32 {
     0
 }
 
-pub fn score_spec(spec: &CatalogSpec, query: &str) -> u32 {
+pub fn score_fields(
+    primary_slug: &str,
+    title: &str,
+    summary: &str,
+    tags: &[&str],
+    category: &str,
+    kind: &str,
+    query: &str,
+) -> u32 {
     let trimmed = query.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
         return 1;
     }
-    let slug = spec.slug.to_ascii_lowercase();
-    let name = spec.name.to_ascii_lowercase();
+    let slug = primary_slug.to_ascii_lowercase();
+    let name = title.to_ascii_lowercase();
     let normalized = trimmed.replace([' ', '_'], "-");
-    if slug == normalized || name == trimmed {
+    if (!slug.is_empty() && slug == normalized) || name == trimmed {
         return 1000;
     }
-    if slug.starts_with(&normalized) || name.starts_with(&trimmed) {
+    if (!slug.is_empty() && slug.starts_with(&normalized)) || name.starts_with(&trimmed) {
         return 850;
     }
 
@@ -690,18 +710,17 @@ pub fn score_spec(spec: &CatalogSpec, query: &str) -> u32 {
         return 1;
     }
 
-    let primary_words: Vec<String> = tokenize(spec.slug)
+    let primary_words: Vec<String> = tokenize(primary_slug)
         .into_iter()
-        .chain(tokenize(spec.name))
+        .chain(tokenize(title))
         .collect();
-    let tag_words: Vec<String> = spec
-        .tags
+    let tag_words: Vec<String> = tags
         .iter()
         .flat_map(|t| tokenize(t))
-        .chain(tokenize(spec.category.as_str()))
-        .chain(tokenize(spec.kind.as_str()))
+        .chain(tokenize(category))
+        .chain(tokenize(kind))
         .collect();
-    let summary_words = tokenize(spec.summary);
+    let summary_words = tokenize(summary);
 
     let mut total = 0u32;
     let mut matched_terms = 0usize;
@@ -738,6 +757,18 @@ pub fn score_spec(spec: &CatalogSpec, query: &str) -> u32 {
     } else {
         0
     }
+}
+
+pub fn score_spec(spec: &CatalogSpec, query: &str) -> u32 {
+    score_fields(
+        spec.slug,
+        spec.name,
+        spec.summary,
+        spec.tags,
+        spec.category.as_str(),
+        spec.kind.as_str(),
+        query,
+    )
 }
 
 pub fn search_specs(
@@ -977,6 +1008,15 @@ impl WorldStore {
                 } else {
                     None
                 };
+                let _ = sqlx::query(
+                    "INSERT INTO world_catalog_stats (slug, install_count, updated_at)
+                     VALUES ($1, 1, NOW())
+                     ON CONFLICT (slug) DO UPDATE
+                     SET install_count = world_catalog_stats.install_count + 1, updated_at = NOW()",
+                )
+                .bind(spec.slug)
+                .execute(self.pool())
+                .await;
                 Ok(CatalogInstallResponse {
                     status: CatalogInstallStatus::Installed,
                     slug: spec.slug.to_string(),
@@ -1142,6 +1182,15 @@ impl WorldStore {
                 } else {
                     None
                 };
+                let _ = sqlx::query(
+                    "INSERT INTO world_catalog_stats (slug, install_count, updated_at)
+                     VALUES ($1, 1, NOW())
+                     ON CONFLICT (slug) DO UPDATE
+                     SET install_count = world_catalog_stats.install_count + 1, updated_at = NOW()",
+                )
+                .bind(spec.slug)
+                .execute(self.pool())
+                .await;
                 Ok(CatalogInstallResponse {
                     status: CatalogInstallStatus::Installed,
                     slug: spec.slug.to_string(),
@@ -1220,6 +1269,10 @@ mod tests {
         let eng_only = search_specs(None, Some(CatalogCategory::Engineering), None);
         assert!(eng_only.iter().all(|s| s.category == CatalogCategory::Engineering));
         assert!(!eng_only.is_empty());
+
+        let evals = search_specs(Some("eval hillclimb"), None, Some(CatalogItemKind::Skill));
+        assert_eq!(evals.first().map(|s| s.slug), Some("eval-hillclimb"));
+        assert!(builtin_skill("eval-hillclimb").is_some());
 
         let none = search_specs(Some("zzzzzzzz"), None, None);
         assert!(none.is_empty());

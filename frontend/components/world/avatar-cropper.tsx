@@ -5,6 +5,7 @@ import { ArrowsOutCardinal, Image as ImageGlyph } from "@phosphor-icons/react";
 import type { AvatarCrop } from "@/lib/avatars";
 import { cn } from "@/lib/utils";
 import { FOCUS } from "./styles";
+import { Slider } from "./controls";
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 3;
@@ -167,19 +168,15 @@ export function AvatarCropper({
         <button type="button" aria-label="Zoom out" disabled={crop.zoom <= MIN_ZOOM} onClick={() => zoomTo((zoom) => zoom - 0.25)} className={zoomButton}>
           <ImageGlyph size="0.85em" weight="bold" />
         </button>
-        <input
-          type="range"
+        <Slider
           min={MIN_ZOOM}
           max={MAX_ZOOM}
           step={0.01}
           value={crop.zoom}
           aria-label="Zoom"
           aria-valuetext={`${crop.zoom.toFixed(1)} times`}
-          onChange={(e) => {
-            const zoom = Number(e.target.value);
-            zoomTo(() => zoom);
-          }}
-          className="h-[1.9em] min-w-0 flex-1 cursor-pointer accent-w-teal"
+          onChange={(zoom) => zoomTo(() => zoom)}
+          className="h-[1.9em] flex-1"
         />
         <button type="button" aria-label="Zoom in" disabled={crop.zoom >= MAX_ZOOM} onClick={() => zoomTo((zoom) => zoom + 0.25)} className={zoomButton}>
           <ImageGlyph size="1.25em" weight="bold" />

@@ -727,7 +727,7 @@ export function VoiceField({ value, onChange, onDictated, multiline, composer, c
 
   const tip = error ?? (state === "transcribing" ? "Finishing the words" : state === "listening" ? "Tap to stop" : `Tap or hold to talk (${pushKeys().join(" ")} while typing)`);
   const field = `block w-full py-1 pl-2.5 pr-10 text-w-sm leading-5 min-h-8 outline-hidden placeholder:text-w-faint ${FIELD} ${FIELD_FOCUS}`;
-  const shape = multiline ? "min-h-20 resize-y" : "";
+  const shape = multiline ? "min-h-20 resize-none" : "";
   const look = cn(field, shape, provisional && "text-transparent caret-w-strong");
   const hint = viaKeys.current ? (
     <>

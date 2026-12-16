@@ -10,20 +10,54 @@ use loka_shared::github_feed::{self, GithubNotification, BATCH_MAX};
 use reqwest::{header, Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use tracing::{info, warn};
 
 use super::{ensure_success, send_json, RunnerApi};
 
-pub(super) const UNKNOWN: u8 = 0;
-pub(super) const OFF: u8 = 1;
-pub(super) const ON: u8 = 2;
+const UNKNOWN: u8 = 0;
+const OFF: u8 = 1;
+const ON: u8 = 2;
 
+pub(super) struct Switch {
+    state: AtomicU8,
+    wake: Notify,
+}
+
+impl Switch {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: AtomicU8::new(UNKNOWN),
+            wake: Notify::new(),
+        })
+    }
+
+    pub(super) fn set(&self, on: bool) {
+        let next = if on { ON } else { OFF };
+        if self.state.swap(next, Ordering::AcqRel) != next {
+            self.wake.notify_waiters();
+        }
+    }
+
+    fn load(&self) -> u8 {
+        self.state.load(Ordering::Acquire)
+    }
+
+    async fn wait_for_change(&self, expected: u8) {
+        let notified = self.wake.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.load() != expected {
+            return;
+        }
+        notified.await;
+    }
+}
 const STATE_FILE: &str = "github-feed.json";
 const API: &str = "https://api.github.com";
 const MIN_INTERVAL: u64 = 60;
 const MAX_POLL_INTERVAL: u64 = 600;
 const MAX_RETRY_AFTER: u64 = 3600;
-const IDLE_CHECK: Duration = Duration::from_secs(15);
 const TOKEN_RECHECK: Duration = Duration::from_secs(300);
 const MAX_PAGES: usize = 5;
 const SNIPPETS_PER_POLL: usize = 6;
@@ -137,14 +171,14 @@ impl RunnerApi {
     }
 }
 
-pub(super) fn spawn(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
+pub(super) fn spawn(api: RunnerApi, root: PathBuf, switch: Arc<Switch>) {
     if !supported() {
         return;
     }
     tokio::spawn(run(api, root, switch));
 }
 
-async fn run(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
+async fn run(api: RunnerApi, root: PathBuf, switch: Arc<Switch>) {
     let client = match Client::builder().user_agent("loka-runner").timeout(Duration::from_secs(30)).build() {
         Ok(client) => client,
         Err(error) => {
@@ -156,13 +190,15 @@ async fn run(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
     let mut was_on = false;
     let mut login: Option<(String, String)> = None;
     let mut checked: Option<Instant> = None;
-    let mut wait = Duration::from_secs(5);
     let mut failures: u32 = 0;
+    tokio::select! {
+        _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        _ = switch.wait_for_change(UNKNOWN) => {}
+    }
     loop {
-        tokio::time::sleep(wait).await;
-        let on = switch.load(Ordering::Relaxed) == ON;
-        if !on {
-            if was_on && switch.load(Ordering::Relaxed) == OFF {
+        let mode = switch.load();
+        if mode != ON {
+            if was_on && mode == OFF {
                 state = FeedState::default();
                 save(&root, &state);
                 was_on = false;
@@ -177,7 +213,7 @@ async fn run(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
                     None => set_status(false, None, Some("gh is not signed in on this Mac")),
                 }
             }
-            wait = IDLE_CHECK;
+            switch.wait_for_change(mode).await;
             continue;
         }
         if !was_on {
@@ -186,7 +222,10 @@ async fn run(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
         }
         let Some(token) = host_token().await else {
             set_status(false, None, Some("gh is not signed in on this Mac"));
-            wait = TOKEN_RECHECK;
+            tokio::select! {
+                _ = tokio::time::sleep(TOKEN_RECHECK) => {}
+                _ = switch.wait_for_change(ON) => {}
+            }
             continue;
         };
         if login.as_ref().is_none_or(|(t, _)| *t != token) {
@@ -196,30 +235,34 @@ async fn run(api: RunnerApi, root: PathBuf, switch: Arc<AtomicU8>) {
             }
         }
         let name = login.as_ref().filter(|(t, _)| *t == token).map(|(_, l)| l.clone());
-        match poll(&client, &api, &token, &mut state).await {
+        let wait = match poll(&client, &api, &token, &mut state).await {
             Ok(interval) => {
                 failures = 0;
                 set_status(true, name.as_deref(), None);
-                wait = Duration::from_secs(interval.clamp(MIN_INTERVAL, MAX_POLL_INTERVAL));
+                Duration::from_secs(interval.clamp(MIN_INTERVAL, MAX_POLL_INTERVAL))
             }
             Err(PollError::Auth(why)) => {
                 set_status(true, name.as_deref(), Some(&why));
                 warn!(problem = %why, "GitHub feed cannot read notifications");
-                wait = TOKEN_RECHECK;
+                TOKEN_RECHECK
             }
             Err(PollError::Wait(pause, why)) => {
                 let bounded = pause.clamp(Duration::from_secs(MIN_INTERVAL), Duration::from_secs(MAX_RETRY_AFTER));
                 info!(secs = bounded.as_secs(), reason = %why, "GitHub feed backing off");
-                wait = bounded;
+                bounded
             }
             Err(PollError::Other(error)) => {
                 failures += 1;
                 let pause = Duration::from_secs((MIN_INTERVAL << failures.min(4)).min(900));
                 warn!(error = %format!("{error:#}"), failures, retry_secs = pause.as_secs(), "GitHub feed poll failed");
-                wait = pause;
+                pause
             }
-        }
+        };
         save(&root, &state);
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = switch.wait_for_change(ON) => {}
+        }
     }
 }
 
@@ -432,5 +475,23 @@ mod tests {
         assert_eq!(parse_poll_interval(Some("10")), MIN_INTERVAL);
         assert_eq!(parse_poll_interval(Some("120")), 120);
         assert_eq!(parse_poll_interval(None), MIN_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn switch_parks_when_off_and_wakes_on_enable() {
+        let switch = Switch::new();
+        switch.set(false);
+        assert_eq!(switch.load(), OFF);
+        let waiting = {
+            let switch = switch.clone();
+            tokio::spawn(async move {
+                switch.wait_for_change(OFF).await;
+                switch.load()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!waiting.is_finished(), "disabled switch must stay parked with zero wakeups");
+        switch.set(true);
+        assert_eq!(waiting.await.unwrap(), ON);
     }
 }

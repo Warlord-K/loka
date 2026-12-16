@@ -10,7 +10,7 @@ import { PlayerAvatar, usePortrait, type Portrait } from "./channel-ui";
 import { PLAYER_LOOK } from "./engine";
 import { BADGE, BAR_ICON, FOCUS, PIXEL } from "./styles";
 import { GlyphTile, eventGlyph } from "./event-glyphs";
-import { TOAST_CARD, TOAST_INNER, TOAST_SLEEK, TOAST_SLEEK_CARD, TOAST_SLEEK_INNER, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
+import { TOAST_CARD, TOAST_INNER, TOAST_SLEEK, TOAST_SLEEK_CARD, TOAST_SLEEK_INNER, TOAST_TOP, TOAST_WIDTH, ToastDismissButton, ToastTimedBar, useToastHold } from "./toast-kit";
 import { MENU, ProgressBar } from "./controls";
 import Glide from "./glide";
 import { Keycap } from "./keycap";
@@ -292,7 +292,7 @@ function ToastCard({
       ref={rootRef}
       {...bind}
       className={cn(
-        sleek ? cn(TOAST_SLEEK_CARD, TOAST_SLEEK, "mx-auto") : TOAST_CARD,
+        sleek ? cn(TOAST_SLEEK_CARD, TOAST_SLEEK, "mx-auto lg:min-w-88") : TOAST_CARD,
         behind && "select-none",
       )}
     >
@@ -423,11 +423,10 @@ export function Toasts({
       <div
         role="status"
         aria-live="polite"
+        data-over-search={count > 0 ? "" : undefined}
         className={cn(
           "pointer-events-none fixed inset-x-0 z-98 flex justify-center px-3 sm:px-4",
-          frontSleek && !avoidBottom
-            ? "bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-5"
-            : "top-[calc(var(--shell-top,0px)+0.5rem)]",
+          frontSleek && !avoidBottom ? "bottom-[calc(5rem+env(safe-area-inset-bottom))] md:bottom-5 lg:bottom-auto lg:top-3" : TOAST_TOP,
         )}
       >
         <motion.div

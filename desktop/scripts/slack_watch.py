@@ -32,7 +32,8 @@ PREFS_TTL = 600
 WATCH_CALLS_PER_MINUTE = 30
 THREAD_EVERY = 20
 THREAD_CATCH_UP = 3600
-
+IDLE_BACKOFF_CAP = 20.0
+IDLE_BACKOFF_MULTIPLIERS = (1.0, 2.0, 3.75, 5.0)
 
 class SlackWatchError(Exception):
     pass
@@ -392,6 +393,27 @@ class Watcher:
         self.workspaces = []
         self.state = {}
         self.watches = {}
+        self._empty_polls = 0
+        self._wake = threading.Event()
+
+    def next_poll_delay(self):
+        index = min(self._empty_polls, len(IDLE_BACKOFF_MULTIPLIERS) - 1)
+        cap = max(self.interval, IDLE_BACKOFF_CAP)
+        return min(self.interval * IDLE_BACKOFF_MULTIPLIERS[index], cap)
+
+    def record_poll(self, active):
+        if active:
+            self._empty_polls = 0
+        else:
+            self._empty_polls = min(self._empty_polls + 1, len(IDLE_BACKOFF_MULTIPLIERS) - 1)
+
+    def reset_backoff(self):
+        self._empty_polls = 0
+        self._wake.set()
+
+    def _wait(self, delay):
+        if self._wake.wait(delay):
+            self._wake.clear()
 
     def listen(self, stream):
         for line in stream:
@@ -400,19 +422,26 @@ class Watcher:
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
             if isinstance(message, dict) and message.get("type") == "watches":
-                self.watches = parse_watches(message)
+                parsed = parse_watches(message)
+                if parsed != self.watches:
+                    self.watches = parsed
+                    self.reset_backoff()
 
     def connect(self):
         sessions = discover_sessions()
         self.workspaces = [Workspace(session, self.http) for session in sessions]
         for workspace in self.workspaces:
             self.state[workspace.team_id] = {"user_id": workspace.user_id, "started": now_ts(), "cursors": {}}
+        self._empty_polls = 0
         emit(_status(None, self.workspaces))
 
     def step(self):
+        emitted = 0
         for workspace in self.workspaces:
             for notification in workspace.poll(self.state[workspace.team_id], self.watches):
                 emit(notification)
+                emitted += 1
+        return emitted
 
     def run(self):
         threading.Thread(target=self.listen, args=(sys.stdin,), daemon=True).start()
@@ -421,9 +450,14 @@ class Watcher:
             try:
                 if not self.workspaces:
                     self.connect()
-                self.step()
+                self._wake.clear()
+                emitted = self.step()
                 backoff = self.interval
-                time.sleep(self.interval)
+                if self._wake.is_set():
+                    self._empty_polls = 0
+                else:
+                    self.record_poll(bool(emitted))
+                self._wait(self.next_poll_delay())
             except RateLimited as limited:
                 time.sleep(max(self.interval, min(limited.retry_after, MAX_RETRY_AFTER_SECS)))
             except SlackSessionError as error:
@@ -435,7 +469,6 @@ class Watcher:
                 emit(_status(str(error), self.workspaces))
                 backoff = min(backoff * 2, 120)
                 time.sleep(backoff)
-
 
 def main():
     logging.basicConfig(level=logging.ERROR, format="%(message)s", stream=sys.stderr)

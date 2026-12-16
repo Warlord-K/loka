@@ -20,6 +20,7 @@ export const SOUND_KINDS: { kind: SoundKind; label: string; hint: string }[] = [
 
 const KEY = "world.sounds";
 const DEBOUNCE_MS = 1500;
+const SUSPEND_AFTER_MS = 500;
 const DEFAULTS: SoundPrefs = { on: true, volume: 0.5, kinds: { done: true, failed: true, notify: true, reply: true, timer: true } };
 
 type Note = { f: number; at: number; len: number; wave?: OscillatorType; to?: number; peak?: number };
@@ -48,6 +49,8 @@ const PATTERNS: Record<SoundKind, Note[]> = {
 };
 
 let ctx: AudioContext | null = null;
+let suspendTimer: number | NodeJS.Timeout | null = null;
+let suspendAt = 0;
 let prefs: SoundPrefs | null = null;
 let holds = 0;
 const last = new Map<SoundKind, number>();
@@ -95,6 +98,20 @@ export function useSoundPrefs(): [SoundPrefs, (p: SoundPrefs) => void] {
   return [p, setSoundPrefs];
 }
 
+function scheduleSuspend(afterMs: number) {
+  const delay = Math.max(0, Math.ceil(afterMs));
+  const target = Date.now() + delay;
+  if (suspendTimer !== null && target <= suspendAt) return;
+  if (suspendTimer !== null) clearTimeout(suspendTimer);
+  suspendAt = target;
+  suspendTimer = setTimeout(() => {
+    suspendTimer = null;
+    suspendAt = 0;
+    if (ctx && ctx.state === "running") {
+      void ctx.suspend().catch(() => undefined);
+    }
+  }, delay);
+}
 function audio(): AudioContext | null {
   try {
     if (!ctx || ctx.state === "closed") ctx = new AudioContext();
@@ -110,7 +127,7 @@ export function unlockSounds() {
   const unlock = () => {
     window.removeEventListener("pointerdown", unlock, true);
     window.removeEventListener("keydown", unlock, true);
-    audio();
+    if (audio()) scheduleSuspend(SUSPEND_AFTER_MS);
   };
   window.addEventListener("pointerdown", unlock, true);
   window.addEventListener("keydown", unlock, true);
@@ -130,6 +147,7 @@ function render(kind: SoundKind, volume: number) {
   const ac = audio();
   if (!ac || volume <= 0) return;
   const start = ac.currentTime + 0.01;
+  let endSec = 0;
   for (const n of PATTERNS[kind]) {
     const o = ac.createOscillator();
     const g = ac.createGain();
@@ -143,8 +161,11 @@ function render(kind: SoundKind, volume: number) {
     g.gain.exponentialRampToValueAtTime(0.0001, t + n.len);
     o.connect(g).connect(ac.destination);
     o.start(t);
-    o.stop(t + n.len + 0.05);
+    const stopOffset = n.at + n.len + 0.05;
+    o.stop(start + stopOffset);
+    if (stopOffset > endSec) endSec = stopOffset;
   }
+  scheduleSuspend((0.01 + endSec) * 1000 + SUSPEND_AFTER_MS);
 }
 
 export function playSound(kind: SoundKind): boolean {

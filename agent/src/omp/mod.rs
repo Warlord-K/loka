@@ -444,6 +444,19 @@ fn merge_omp_config(
             );
         }
     }
+    let power_key = serde_yaml::Value::String("power".to_string());
+    let power_entry = root
+        .entry(power_key)
+        .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    if !power_entry.is_mapping() {
+        *power_entry = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+    }
+    if let Some(power) = power_entry.as_mapping_mut() {
+        power.insert(
+            serde_yaml::Value::String("sleepPrevention".to_string()),
+            serde_yaml::Value::String("off".to_string()),
+        );
+    }
     serde_yaml::to_string(&serde_yaml::Value::Mapping(root)).context("Failed to serialize omp config.yml")
 }
 
@@ -2270,12 +2283,13 @@ impl WarmOmp {
     }
 
     pub(crate) async fn shutdown(mut self) {
-        drop(self.stdin);
-        if tokio::time::timeout(std::time::Duration::from_secs(3), self.child.wait()).await.is_err() {
-            if let Err(e) = self.child.kill().await {
-                warn!(error = %e, "Could not kill warm omp session");
-            }
-        }
+        crate::cli::shutdown_child_tree(
+            &mut self.child,
+            self.stdin,
+            std::time::Duration::from_secs(3),
+            "warm omp session",
+        )
+        .await;
     }
 }
 
@@ -2436,6 +2450,7 @@ pub(crate) mod tests {
         let cfg: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(run_dir.path().join("config.yml")).unwrap()).unwrap();
         assert_eq!(cfg["mcp"]["startupTimeoutMs"].as_u64(), Some(DEFAULT_MCP_STARTUP_TIMEOUT_MS));
         assert_eq!(cfg["mcp"]["enableProjectConfig"].as_bool(), Some(false));
+        assert_eq!(cfg["power"]["sleepPrevention"].as_str(), Some("off"));
 
         let mut lean_uncapped = options(&dir, "publish", "anthropic/claude-sonnet-4-5", None, false);
         lean_uncapped.effort = None;

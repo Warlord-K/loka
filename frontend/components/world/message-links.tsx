@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowBendUpLeft, ArrowUpRight, Check, LinkSimple } from "@phosphor-icons/react";
 import { EMBED_ARROW_CLASS, EMBED_CARD_CLASS } from "./report-embed-content";
+import { LruCache } from "@/lib/lru-cache";
 import { cn } from "@/lib/utils";
 import { dayLabel, messageTime } from "@/lib/world";
 import type { RoomMessageKind } from "@/lib/quest-board";
@@ -93,9 +94,8 @@ export function channelRef(id: number): string {
   return `ch${id}`;
 }
 
-const cache = new Map<string, Promise<LinkedMessage | null>>();
-const resolved = new Map<string, LinkedMessage>();
-
+const cache = new LruCache<string, Promise<LinkedMessage | null>>(512);
+const resolved = new LruCache<string, LinkedMessage>(512);
 export function resolveMessage(ref: string, fresh = false): Promise<LinkedMessage | null> {
   const key = ref.toLowerCase();
   const hit = cache.get(key);

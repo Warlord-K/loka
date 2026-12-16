@@ -20,6 +20,7 @@ import {
 import { CloseButton, SettingsCard } from "./settings-shell";
 import { BTN_DANGER, BTN_SECONDARY_SM, INPUT } from "./styles";
 import { Shimmer } from "./work-ui";
+import { Checkbox } from "./controls";
 
 export function FactoryResetSection() {
   const queryClient = useQueryClient();
@@ -117,13 +118,12 @@ export function FactoryResetSection() {
                 </div>
 
                 <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-w-line bg-w-bg p-3 text-w-text">
-                  <input
-                    type="checkbox"
+                  <Checkbox tone="danger"
                     checked={state.wipeConnectionsAndKeys}
                     disabled={state.busy}
                     onChange={(e) => setState((prev) => ({ ...prev, wipeConnectionsAndKeys: e.target.checked }))}
-                    className="mt-0.5 h-4 w-4 shrink-0 accent-w-danger"
-                  />
+                    className="mt-0.5"
+ />
                   <span className="leading-snug">{FACTORY_RESET_CONNECTIONS_LABEL}</span>
                 </label>
 

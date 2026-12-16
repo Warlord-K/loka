@@ -1,7 +1,7 @@
 "use client";
 
 import { TabUnderline } from "./glide";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DndContext, DragOverlay, PointerSensor, closestCenter, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { AnimatePresence, motion } from "motion/react";
 import { Alarm, ArrowLeft, ArrowsOut, ArrowsOutLineHorizontal, CaretDown, CaretRight, Check, CheckSquareOffset, Copy, DotsSixVertical, LinkSimple, Notepad, PaintBucket, Plus, Trash, X } from "@phosphor-icons/react";
@@ -11,14 +11,14 @@ import { navigationDetails } from "@/lib/navigation-details";
 import { useNow } from "@/lib/clock";
 import { checklistMarkdown, useCopy } from "@/lib/copy";
 import { matchesQuery, worldApi, type WorldAgent, type WorldItem } from "@/lib/world";
-import { BAR_SEARCH, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, MODAL, PANEL, TAB, VIEW_TABS, TAB_COUNT, TAB_LABEL, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE, SHEET_PHONE } from "./styles";
+import { BAR_SEARCH, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, FIELD, FIELD_FOCUS_WITHIN, FOCUS, INPUT, MODAL, TAB, VIEW_TABS, TAB_COUNT, TAB_LABEL, TAB_OFF, TAB_ON, TAG_X, WINDOW, SCRIM_PHONE } from "./styles";
 import { MODAL_MOTION, POPOVER_MOTION, SCRIM_MOTION } from "./motion";
 import { CollapsibleContent } from "./controls";
 import { Keys } from "./keycap";
 import { FilterField } from "./filter-field";
 import { TodoBoard } from "./todos-ui";
 import { ownsItem, ScopeToggle, useEveryone } from "./scope";
-import { EmptyStage, EmptyState, GHOST_ICON_BTN, WindowHeader, ListEmpty } from "./settings-shell";
+import { EmptyStage, EmptyState, GHOST_ICON_BTN, ModalHeader, WindowHeader, ListEmpty } from "./settings-shell";
 import { escapeTaken, takeEscape } from "@/lib/escape";
 import { LIST_PEEK, openWorldLink, WorldLinkButton, worldUrl } from "./message-links";
 import { quoteProps } from "./quote";
@@ -340,9 +340,104 @@ function StickyNote({
   );
 }
 
+function ItemRows({ rows, onChange, disabled }: { rows: string[]; onChange: (rows: string[]) => void; disabled?: boolean }) {
+  const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const pending = useRef<{ row: number; caret: number } | null>(null);
+  const list = rows.length && rows[rows.length - 1] === "" ? rows : [...rows, ""];
+  useLayoutEffect(() => {
+    const next = pending.current;
+    if (!next) return;
+    pending.current = null;
+    const el = inputs.current[next.row];
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(next.caret, next.caret);
+  });
+  const commit = (next: string[], focus?: { row: number; caret: number }) => {
+    const trimmed = [...next];
+    while (trimmed.length > 1 && trimmed[trimmed.length - 1] === "" && trimmed[trimmed.length - 2] === "") trimmed.pop();
+    if (focus) pending.current = { row: Math.min(focus.row, trimmed.length - 1), caret: focus.caret };
+    onChange(trimmed);
+  };
+  const remove = (i: number) => commit(list.filter((_, j) => j !== i), { row: Math.max(0, i - 1), caret: list[Math.max(0, i - 1)]?.length ?? 0 });
+  return (
+    <div className={cn(FIELD, FIELD_FOCUS_WITHIN, "max-h-72 overflow-y-auto overscroll-contain py-1 [scrollbar-gutter:stable]")}>
+      {list.map((line, i) => {
+        const last = i === list.length - 1;
+        return (
+          <div key={i} className="group/row flex h-8 items-center gap-2.5 pl-2.5 pr-1">
+            <span className={cn("transition-opacity duration-150", last && !line && "opacity-45")}>
+              <ListCheck done={false} />
+            </span>
+            <input
+              ref={(el) => {
+                inputs.current[i] = el;
+              }}
+              value={line}
+              disabled={disabled}
+              aria-label={last && !line ? "Add an item" : `Item ${i + 1}`}
+              placeholder={last ? (list.length === 1 ? "First item, press Enter for the next" : "Add an item") : undefined}
+              onChange={(e) => commit(list.map((x, j) => (j === i ? e.target.value : x)))}
+              onKeyDown={(e) => {
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? 0;
+                const end = el.selectionEnd ?? 0;
+                if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (!line.trim() && last) return;
+                  commit([...list.slice(0, i), line.slice(0, start), line.slice(end), ...list.slice(i + 1)], { row: i + 1, caret: 0 });
+                } else if (e.key === "Backspace" && start === 0 && end === 0 && i > 0) {
+                  e.preventDefault();
+                  const prev = list[i - 1];
+                  commit([...list.slice(0, i - 1), prev + line, ...list.slice(i + 1)], { row: i - 1, caret: prev.length });
+                } else if (e.key === "ArrowUp" && i > 0) {
+                  e.preventDefault();
+                  pending.current = { row: i - 1, caret: Math.min(start, list[i - 1].length) };
+                  onChange([...list]);
+                } else if (e.key === "ArrowDown" && i < list.length - 1) {
+                  e.preventDefault();
+                  pending.current = { row: i + 1, caret: Math.min(start, list[i + 1].length) };
+                  onChange([...list]);
+                }
+              }}
+              onPaste={(e) => {
+                const text = e.clipboardData.getData("text");
+                if (!text.includes("\n")) return;
+                e.preventDefault();
+                const el = e.currentTarget;
+                const start = el.selectionStart ?? line.length;
+                const end = el.selectionEnd ?? line.length;
+                const parts = text.replace(/\r/g, "").split("\n").map((part) => part.replace(/^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, ""));
+                const head = line.slice(0, start) + parts[0];
+                const tail = parts[parts.length - 1] + line.slice(end);
+                const middle = parts.slice(1, -1);
+                const added = parts.length === 1 ? [head + line.slice(end)] : [head, ...middle, tail];
+                commit([...list.slice(0, i), ...added, ...list.slice(i + 1)], { row: i + added.length - 1, caret: added[added.length - 1].length - line.slice(end).length });
+              }}
+              className="h-full min-w-0 flex-1 bg-transparent text-w-sm text-w-text outline-hidden placeholder:text-w-faint disabled:opacity-60"
+            />
+            {!last && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={`Remove ${line || "item"}`}
+                onClick={() => remove(i)}
+                disabled={disabled}
+                className="grid size-6 shrink-0 place-items-center rounded-md text-w-faint opacity-0 transition-[opacity,background-color,color] duration-150 ease-w-out hover:bg-w-sand hover:text-w-strong group-focus-within/row:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none"
+              >
+                <X size={12} weight="bold" />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { onCancel: () => void; onCreated: (item: WorldItem, request?: NavigationRequest) => void; onBeginNavigation?: () => NavigationRequest; onChanged: () => void }) {
   const [title, setTitle] = useState("");
-  const [items, setItems] = useState("");
+  const [rows, setRows] = useState<string[]>([""]);
   const [color, setColor] = useState("lemon");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -364,7 +459,7 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
       window.removeEventListener("keydown", onKey, true);
     };
   }, []);
-  const entries = items.split("\n").map((line) => line.trim()).filter(Boolean);
+  const entries = rows.map((line) => line.trim()).filter(Boolean);
   const submit = async (event: FormEvent | React.KeyboardEvent) => {
     event.preventDefault();
     if (!title.trim() || busy) return;
@@ -372,7 +467,7 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
     setBusy(true);
     setError(null);
     try {
-      const made = await worldApi.createList(title, items.split("\n"));
+      const made = await worldApi.createList(title, entries);
       const item = color === "lemon" ? made : await worldApi.updateItem(made.id, { data: { ...made.data, note: { ...noteOf(made), color } } }).catch(() => made);
       onChanged();
       if (!live.current) return;
@@ -405,22 +500,22 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void submit(event);
         }}
-        className={cn(PANEL, "flex max-h-full w-full max-w-3xl flex-col overflow-hidden @container", SHEET_PHONE)}
+        className={cn(MODAL, "flex max-h-[min(88dvh,46rem)] max-w-3xl flex-col overflow-hidden p-0 outline-hidden @container")}
       >
-        <WindowHeader title="New list" subtitle="Name it, then add one item per line." onClose={busy ? undefined : onCancel} />
-        <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto [scrollbar-gutter:stable] px-5 py-5 @2xl:grid-cols-[minmax(0,1fr)_16rem]">
+        <ModalHeader section="Lists" icon={Notepad} title="New list" onClose={busy ? undefined : onCancel} />
+        <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto [scrollbar-gutter:stable] px-5 py-5 @2xl:grid-cols-[minmax(0,1fr)_15rem]">
           <div className="space-y-4">
             <label className="block">
               <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Name</span>
               <input autoFocus className={cn(INPUT, "w-full")} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Groceries, launch checklist, reading list" aria-label="List name" />
             </label>
-            <label className="block">
+            <div role="group" aria-label="Items">
               <span className="mb-1.5 flex items-baseline justify-between gap-2 text-w-xs font-semibold text-w-muted">
                 Items
                 <span className="font-normal tabular-nums text-w-faint">{entries.length === 1 ? "1 item" : `${entries.length} items`}</span>
               </span>
-              <textarea className={cn(INPUT, "h-auto min-h-48 w-full resize-y py-3 leading-relaxed")} value={items} onChange={(event) => setItems(event.target.value)} placeholder={"Milk\nBread\nCoffee"} aria-label="List items, one per line" />
-            </label>
+              <ItemRows rows={rows} onChange={setRows} disabled={busy} />
+            </div>
             <div>
               <span className="mb-1.5 block text-w-xs font-semibold text-w-muted">Colour</span>
               <div role="radiogroup" aria-label="Note colour" className="flex flex-wrap gap-2">
@@ -466,7 +561,7 @@ function NewListForm({ onCancel, onCreated, onBeginNavigation, onChanged }: { on
             </div>
           </div>
         </div>
-        <div className="flex items-center justify-between gap-3 border-t-2 border-w-line px-5 py-3.5">
+        <div className="flex items-center justify-between gap-3 border-t border-w-line px-5 py-3">
           <span className="hidden items-center gap-1.5 text-w-xs text-w-muted sm:flex">
             <Keys keys={["⌘", "↵"]} size="sm" /> to make it
           </span>

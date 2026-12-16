@@ -10,7 +10,7 @@ import { GitHubMark, IntegrationMark } from "../brand-marks";
 import { cn } from "@/lib/utils";
 import { APPROVAL_MODES, approvalHint, cacheHitLabel, compactNumber, formatUsage, reviewerLabel, scheduleKindLabel, scheduleTargetText, summarizeCondition, wakeGateLine, type WakeGateChange, type WakeGateFields, type AgentUsageRow, POWERS, SUBSCRIPTION_EVENTS, worldApi, WorldApiError, type AgentFeed, type FeedSecret, type AgentSchedule, prActionState, type AgentWatch, type WorldEvent, type AgentUsage, type ApprovalMode, type QuestContext, type McpServer, type Person, type ScheduleCompareOp, type ScheduleCondition, type ScheduleJsonOp, type ScheduleNotifyMode, type Skill, type WorldAgent } from "@/lib/world";
 import { BTN, BTN_MD, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, CHUNKY, INPUT, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
-import { CollapsibleSwap, ConfirmDelete, Segmented, WSelect } from "./controls";
+import { CollapsibleSwap, ConfirmDelete, Segmented, WSelect, TextArea, Checkbox } from "./controls";
 import { CliPicker, ModelPicker, cliModelsFor, useBackendCatalog } from "./runtime-controls";
 import { QuestContextPicker } from "./context-control";
 import { VoiceField } from "./voice-ui";
@@ -727,7 +727,7 @@ function WakeGateControl({ gate, canChange, fieldsHint, onSave }: { gate: WakeGa
             )}
           </div>
           {mode === "custom" && (
-            <textarea aria-label="Condition JSON" value={custom} onChange={(e) => setCustom(e.target.value)} rows={4} placeholder='{"type":"all","conditions":[{"type":"json","path":"$.ci_status","op":"eq","value":"failed"}]}' className={cn(INPUT, "h-auto! font-mono text-w-xs")} />
+            <TextArea minRows={4} maxRows={16} aria-label="Condition JSON" value={custom} onChange={(e) => setCustom(e.target.value)} placeholder='{"type":"all","conditions":[{"type":"json","path":"$.ci_status","op":"eq","value":"failed"}]}' className={cn(INPUT, "font-mono text-w-xs")} />
           )}
           {mode !== "every" && (
             <div className="flex flex-col gap-2 @md:flex-row @md:items-center">
@@ -1950,8 +1950,9 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                         <input className={cn(INPUT, "flex-1 font-mono")} placeholder="https://status.example.com/health" value={url} onChange={(e) => setUrl(e.target.value)} aria-label="HTTP URL" />
                         <input className={cn(INPUT, "w-full @md:w-28")} placeholder="Timeout (s)" value={timeoutSecs} onChange={(e) => setTimeoutSecs(e.target.value)} aria-label="Timeout seconds" />
                       </div>
-                      <textarea
-                        rows={2}
+                      <TextArea
+                        minRows={2}
+                        maxRows={16}
                         className={cn(INPUT, "w-full font-mono text-w-xs")}
                         placeholder={"Headers, one per line (optional, supports ${secret:KEY})\nAuthorization: Bearer ${secret:API_TOKEN}"}
                         value={headersText}
@@ -1959,8 +1960,9 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                         aria-label="HTTP headers"
                       />
                       {method !== "GET" && method !== "HEAD" && (
-                        <textarea
-                          rows={2}
+                        <TextArea
+                          minRows={2}
+                          maxRows={16}
                           className={cn(INPUT, "w-full font-mono text-w-xs")}
                           placeholder="Request body (optional)"
                           value={reqBody}
@@ -1990,8 +1992,9 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                         <input className={cn(INPUT, "flex-1 font-mono")} placeholder="Tool name (e.g. canary_status)" value={toolName} onChange={(e) => setToolName(e.target.value)} aria-label="Tool name" />
                         <input className={cn(INPUT, "w-full @md:w-28")} placeholder="Timeout (s)" value={timeoutSecs} onChange={(e) => setTimeoutSecs(e.target.value)} aria-label="Timeout seconds" />
                       </div>
-                      <textarea
-                        rows={2}
+                      <TextArea
+                        minRows={2}
+                        maxRows={16}
                         className={cn(INPUT, "w-full font-mono text-w-xs")}
                         placeholder='Tool arguments JSON object, e.g. {"prompt": "check canary; start reply with FAIL if bad"}'
                         value={toolArgsText}
@@ -2018,7 +2021,7 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                             aria-label="Condition match text"
                           />
                           <label className="flex shrink-0 items-center gap-1.5 text-w-xs text-w-text2">
-                            <input type="checkbox" checked={condCaseInsensitive} onChange={(e) => setCondCaseInsensitive(e.target.checked)} />
+                            <Checkbox checked={condCaseInsensitive} onChange={(e) => setCondCaseInsensitive(e.target.checked)} />
                             Ignore case
                           </label>
                         </div>
@@ -2042,8 +2045,9 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                       )}
 
                       {condMode === "custom" && (
-                        <textarea
-                          rows={3}
+                        <TextArea
+                          minRows={3}
+                          maxRows={16}
                           className={cn(INPUT, "w-full font-mono text-w-xs")}
                           placeholder='{"type":"all","conditions":[{"type":"status_code","op":"eq","value":200},{"type":"json","path":"$.ok","op":"eq","value":false}]}'
                           value={customCondText}
@@ -2062,7 +2066,7 @@ export function SchedulesSection({ agentId, agentName, focusId }: { agentId: str
                           aria-label="Cooldown minutes"
                         />
                         <label className="flex items-center gap-1.5 text-w-xs text-w-text2">
-                          <input type="checkbox" checked={notifyRecovery} onChange={(e) => setNotifyRecovery(e.target.checked)} />
+                          <Checkbox checked={notifyRecovery} onChange={(e) => setNotifyRecovery(e.target.checked)} />
                           Notify on recovery
                         </label>
                       </div>

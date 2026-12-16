@@ -1,6 +1,6 @@
 export const COMPANION_KINDS = ["main", "view", "report", "quest", "browser", "terminal", "patch", "agent", "channel", "thread", "agentbrowser", "web", "session", "room"] as const;
 
-export const VIEW_IDS = ["home", "chat", "lists", "pages", "workspaces", "quests", "agents", "people", "admin", "settings", "quick", "workshop", "academy", "schedules", "usage", "feeds", "history", "changelog"] as const;
+export const VIEW_IDS = ["home", "chat", "lists", "pages", "workspaces", "quests", "agents", "people", "admin", "settings", "quick", "workshop", "academy", "schedules", "usage", "feeds", "history", "changelog", "marketplace"] as const;
 
 export type ViewId = (typeof VIEW_IDS)[number];
 
@@ -86,6 +86,7 @@ export const VIEW_LABELS: Record<ViewId, string> = {
   feeds: "Feeds",
   history: "Session history",
   changelog: "What's new",
+  marketplace: "Marketplace",
 };
 
 const SINGLE: readonly CompanionKind[] = ["main", "browser", "terminal"];

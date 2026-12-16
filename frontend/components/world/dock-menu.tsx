@@ -433,11 +433,18 @@ export function NewTabMenu({ at, onClose, choices }: { at: NewTabAt | null; onCl
 }
 
 export function GroupMenu({ named, canClose, canSplit, splitDirs, onSplit, onCombine, onRename, onClose }: { named: boolean; canClose: boolean; canSplit?: boolean; splitDirs?: ("right" | "down")[]; onSplit?: (dir: "right" | "down") => void; onCombine?: () => void; onRename: () => void; onClose: () => void }) {
-  const dirs = splitDirs ?? ["right", "down"];
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [inline, setInline] = useState(false);
+  const dirs = inline ? [] : (splitDirs ?? ["right", "down"]);
+  const checkInline = (next: boolean) => {
+    if (!next) return;
+    const button = trigger.current?.parentElement?.querySelector<HTMLElement>("[data-inline-split]");
+    setInline(!!button && button.offsetParent !== null);
+  };
   return (
-    <PopoverPrimitive.Root>
+    <PopoverPrimitive.Root onOpenChange={checkInline}>
       <PopoverPrimitive.Trigger asChild>
-        <button type="button" aria-label="Group options" title="Group options" className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-card data-[state=open]:bg-w-card touch:h-9 touch:w-9">
+        <button ref={trigger} type="button" aria-label="Group options" title="Group options" className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-w-text2 transition-colors hover:bg-w-card data-[state=open]:bg-w-card touch:h-9 touch:w-9">
           <DotsThree size={16} weight="bold" />
         </button>
       </PopoverPrimitive.Trigger>

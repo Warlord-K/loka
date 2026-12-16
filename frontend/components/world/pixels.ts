@@ -91,15 +91,19 @@ export function paintGrass(ctx: CanvasRenderingContext2D, w: number, h: number):
   ctx.putImageData(img, 0, 0);
 }
 
-export function rng(seed: number): () => number {
+export type SeededRng = (() => number) & { state: () => number };
+
+export function rng(seed: number): SeededRng {
   let a = seed >>> 0;
-  return () => {
+  const next = (() => {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  }) as SeededRng;
+  next.state = () => a;
+  return next;
 }
 
 export function outline(src: HTMLCanvasElement, color: [number, number, number]): HTMLCanvasElement {

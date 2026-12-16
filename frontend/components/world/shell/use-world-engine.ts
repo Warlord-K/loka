@@ -6,6 +6,7 @@ import type { RegionDetail } from "@/lib/loka";
 import { navigationDetails } from "@/lib/navigation-details";
 import { pinClippedScroll } from "@/lib/scroll";
 import type { Team } from "@/lib/teams";
+import { pollWhileVisible } from "@/lib/visible-poll";
 import { residentFor, worldApi, type RunnerView, type WorldAgent, type WorldEvent, type WorldItem } from "@/lib/world";
 import { dedupeAgentJobs } from "@/lib/world-jobs";
 import { campusRoom, classDoor, hallRoom, skillSlug, type CampusData } from "../campus";
@@ -415,9 +416,9 @@ export function useWorldEngine(deps: WorldEngineDeps) {
   }, [townHidden, engineGen]);
 
   useEffect(() => {
-    engineRef.current?.setTime(timeForRef.current("clock"));
-    const id = window.setInterval(() => engineRef.current?.setTime(timeForRef.current("clock")), 60_000);
-    return () => window.clearInterval(id);
+    const refreshTime = () => engineRef.current?.setTime(timeForRef.current("clock"));
+    refreshTime();
+    return pollWhileVisible(refreshTime, 60_000);
   }, []);
 
   useEffect(() => {

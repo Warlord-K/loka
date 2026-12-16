@@ -8,7 +8,6 @@ import { portraitRendering } from "./channel-ui";
 import { MENU } from "./controls";
 import Glide from "./glide";
 import { PROFILE_ITEM, type Slot } from "./hud";
-import { Keycap } from "./keycap";
 import { BAR_ICON, FOCUS } from "./styles";
 
 export const SHELL_TOP = "3.25rem";
@@ -106,7 +105,7 @@ function railFit(list: HTMLElement, first: HTMLElement, slots: readonly Slot[]):
   const gap = parseFloat(style.rowGap) || 0;
   const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   const item = first.offsetHeight;
-  const rule = rem * 0.375;
+  const rule = rem * 0.125;
   const cost = (count: number, more: boolean) => {
     let total = item;
     for (let i = 0; i < count; i += 1) {
@@ -144,11 +143,11 @@ function RailList({ slots, active, home, onHome, homeLabel, homeIcon, boot }: { 
   const extraBadge = extra.reduce((sum, s) => sum + (s.badge ?? 0), 0);
   const extraActive = extra.some((s) => s.key === active);
   return (
-    <div ref={listRef} className={cn("flex min-h-0 flex-1 flex-col gap-1 px-1 pb-3 pt-1.5 scrollbar-none", fit === null ? "overflow-y-auto" : "overflow-hidden")}>
+    <div ref={listRef} className={cn("flex min-h-0 flex-1 flex-col gap-1 px-1 pb-2 pt-1.5 scrollbar-none", fit === null ? "overflow-y-auto" : "overflow-hidden")}>
       <RailItem ref={homeRef} slot={{ key: "home", label: homeLabel, icon: homeIcon }} active={home} onClick={onHome} boot={boot} index={0} />
       {shown.map((s, i) => (
         <Fragment key={s.key}>
-          {(i === 0 || s.group !== slots[i - 1].group) && <span aria-hidden className="mx-4 my-0.5 h-0.5 shrink-0 rounded-full bg-w-line2" />}
+          {(i === 0 || s.group !== slots[i - 1].group) && <span aria-hidden className="mx-4 h-0.5 shrink-0 rounded-full bg-w-line2" />}
           <RailItem slot={s} active={active === s.key} onClick={() => s.onClick?.()} boot={boot} index={i + 1} />
         </Fragment>
       ))}
@@ -179,7 +178,6 @@ function RailList({ slots, active, home, onHome, homeLabel, homeIcon, boot }: { 
                         <Glyph size={16} weight="duotone" className={cn("shrink-0", RAIL_TONE[s.key] ?? "text-w-muted")} />
                         <span className="min-w-0 flex-1 truncate">{s.label}</span>
                         {s.badge ? <span className="grid h-4.25 min-w-4.25 place-items-center rounded-md bg-w-alert px-1 text-w-3xs font-bold leading-none tabular-nums text-w-onalert">{s.badge > 99 ? "99+" : s.badge}</span> : null}
-                        {s.key.length === 1 && <Keycap size="sm">{s.key}</Keycap>}
                       </button>
                     </Fragment>
                   );

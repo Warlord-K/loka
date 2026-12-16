@@ -14,8 +14,8 @@ import { worldApi, type Person } from "@/lib/world";
 import { PersonAvatar } from "./channel-ui";
 import { WSelect, Segmented } from "./controls";
 import { MODAL_MOTION, SCRIM_MOTION } from "./motion";
-import { InfoNote, ListEmpty, WindowHeader } from "./settings-shell";
-import { BTN_DANGER_GHOST, BTN_GHOST, BTN_SECONDARY, BTN_SM, PANEL, PILL_NEUTRAL, SCRIM_PHONE, SHEET_PHONE } from "./styles";
+import { InfoNote, ListEmpty, ModalHeader } from "./settings-shell";
+import { BTN_DANGER_GHOST, BTN_GHOST, BTN_SECONDARY, BTN_SM, MODAL, PILL_NEUTRAL, SCRIM_PHONE } from "./styles";
 import { Shimmer } from "./work-ui";
 
 const ROLE_OPTIONS = [
@@ -114,9 +114,9 @@ export function ShareDialog({
         aria-modal="true"
         aria-label="Share this workspace"
         onClick={(e) => e.stopPropagation()}
-        className={cn(PANEL, "flex max-h-full w-full max-w-lg flex-col overflow-hidden", SHEET_PHONE)}
+        className={cn(MODAL, "flex max-h-[min(88dvh,46rem)] max-w-lg flex-col overflow-hidden p-0 outline-hidden")}
       >
-        <WindowHeader title="Share" subtitle={report.title} onClose={onClose} />
+        <ModalHeader section="Share" icon={Globe} title={report.title} onClose={onClose} />
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-5">
           {manage && (
             <section className="space-y-2">

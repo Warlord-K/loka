@@ -6,6 +6,8 @@ import { X } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { FOCUS } from "./styles";
 
+export const TOAST_TOP = "top-[max(0.75rem,env(safe-area-inset-top))]";
+
 export const TOAST_WIDTH = "w-full max-w-[min(25rem,calc(100vw-1.5rem))] sm:w-100";
 
 export const TOAST_SLEEK = "w-fit min-w-[min(13rem,calc(100vw-1.5rem))] max-w-[min(22rem,calc(100vw-1.5rem))]";

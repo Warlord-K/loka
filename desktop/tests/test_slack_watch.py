@@ -363,3 +363,52 @@ def test_watcher_caps_rate_limit_sleep(monkeypatch):
     except StopLoop:
         pass
     assert sleeps == [slack_session.MAX_RETRY_AFTER_SECS]
+
+
+def test_watcher_adaptive_backoff_and_instant_reset_on_activity(monkeypatch):
+    watcher = slack_watch.Watcher(interval=4.0)
+    watcher.workspaces = [object()]
+    results = iter([1, 0, 0, 0, 0, 2, 0])
+    waits = []
+
+    class StopLoop(Exception):
+        pass
+
+    def fake_step():
+        try:
+            return next(results)
+        except StopIteration:
+            raise StopLoop()
+
+    def fake_wait(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(watcher, "step", fake_step)
+    monkeypatch.setattr(watcher, "_wait", fake_wait)
+    monkeypatch.setattr(slack_watch.threading.Thread, "start", lambda self: None)
+    try:
+        watcher.run()
+    except StopLoop:
+        pass
+
+    assert waits == [4.0, 8.0, 15.0, 20.0, 20.0, 4.0, 8.0]
+
+
+def test_watcher_watch_config_change_resets_backoff_and_wakes():
+    watcher = slack_watch.Watcher(interval=4.0)
+    watcher.record_poll(False)
+    watcher.record_poll(False)
+    watcher.record_poll(False)
+    assert watcher.next_poll_delay() == 20.0
+    assert not watcher._wake.is_set()
+
+    watcher.listen([json.dumps({"type": "watches", "channels": [{"channel_id": "C1"}], "threads": []}) + "\n"])
+    assert watcher.next_poll_delay() == 4.0
+    assert watcher._wake.is_set()
+
+    watcher._wake.clear()
+    watcher.record_poll(False)
+    assert watcher.next_poll_delay() == 8.0
+    watcher.listen([json.dumps({"type": "watches", "channels": [{"channel_id": "C1"}], "threads": []}) + "\n"])
+    assert watcher.next_poll_delay() == 8.0
+    assert not watcher._wake.is_set()

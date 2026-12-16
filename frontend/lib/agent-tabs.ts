@@ -1,5 +1,5 @@
 export const AGENT_TAB_ACTIONS = ["open", "focus", "close", "move", "list"] as const;
-export const AGENT_TAB_KINDS = ["report", "quest", "agent", "channel", "patch", "agentbrowser", "terminal", "browser", "web", "tab"] as const;
+export const AGENT_TAB_KINDS = ["report", "quest", "agent", "channel", "patch", "agentbrowser", "terminal", "browser", "web", "marketplace", "tab"] as const;
 export const AGENT_TAB_PLACEMENTS = ["here", "center", "split_left", "split_right", "split_down", "left", "right", "bottom"] as const;
 
 export type AgentTabAction = (typeof AGENT_TAB_ACTIONS)[number];

@@ -19,6 +19,8 @@ pub const SOFT_SLICE_STEER_PCT: u64 = 85;
 pub const SOFT_DEADLINE_STEER_PCT: u64 = 90;
 pub const PERSISTENT_ATTEMPT_NUDGE: &str = "persistent_attempt";
 pub const OUTCOMES: [&str; 4] = ["improved", "regressed", "blocked", "inconclusive"];
+pub const EVAL_VERDICTS: [&str; 4] = ["improved", "within_noise", "overfit", "below_floor"];
+pub const EVAL_STALL_BUCKET_STREAK: usize = 2;
 pub const MAX_VERIFY_COMMAND_CHARS: usize = 1_000;
 pub const MAX_TEXT_FIELD_CHARS: usize = 2_000;
 pub const MAX_LIST_ITEMS: usize = 32;
@@ -159,6 +161,16 @@ pub struct ReasoningState {
     pub updated_by_cli: Option<String>,
     pub updated_by_model: Option<String>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_train_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_test_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_band: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_floor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_eval_verdict: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,6 +192,16 @@ pub struct ReasoningAttempt {
     pub cost_usd: f64,
     pub duration_secs: i32,
     pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub train_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_band: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_floor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eval_verdict: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +215,16 @@ pub struct PersistentSummary {
     pub checks_total: i32,
     pub active_cli: Option<String>,
     pub active_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_train_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_test_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_band: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_floor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eval_verdict: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -216,6 +248,14 @@ pub struct ReasoningCheckpointInput {
     pub outcome: Option<String>,
     #[serde(default)]
     pub score: Option<f64>,
+    #[serde(default)]
+    pub train_score: Option<f64>,
+    #[serde(default)]
+    pub test_score: Option<f64>,
+    #[serde(default)]
+    pub noise_band: Option<f64>,
+    #[serde(default)]
+    pub quality_floor: Option<f64>,
     #[serde(default)]
     pub git_sha: Option<String>,
     #[serde(default)]
@@ -248,6 +288,22 @@ pub struct ReasoningClockReadout {
     pub budget_left_usd: Option<f64>,
     pub wakes_left: Option<i64>,
     pub revision: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_train_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_test_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise_band: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality_floor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eval_verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eval_guidance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub should_revert: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_bucket_recommended: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -278,6 +334,167 @@ pub struct SwitchExecutorResult {
     pub revision: i32,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredEvalState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    best_train_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    best_test_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noise_band: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality_floor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_verdict: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredEvalMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    train_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noise_band: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality_floor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verdict: Option<String>,
+}
+
+fn parse_eval_state(value: &Value) -> StoredEvalState {
+    serde_json::from_value(value.clone()).unwrap_or_default()
+}
+
+fn parse_eval_metrics(value: &Value) -> StoredEvalMetrics {
+    serde_json::from_value(value.clone()).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvalEvaluation {
+    pub verdict: &'static str,
+    pub should_revert: bool,
+    pub guidance: String,
+    pub effective_noise_band: Option<f64>,
+    pub effective_quality_floor: Option<f64>,
+}
+
+pub fn evaluate_eval_checkpoint(
+    train_score: Option<f64>,
+    test_score: Option<f64>,
+    best_train_score: Option<f64>,
+    best_test_score: Option<f64>,
+    noise_band: Option<f64>,
+    quality_floor: Option<f64>,
+) -> std::result::Result<Option<EvalEvaluation>, String> {
+    if let Some(v) = train_score {
+        if !v.is_finite() {
+            return Err("train_score must be a finite number".into());
+        }
+    }
+    if let Some(v) = test_score {
+        if !v.is_finite() {
+            return Err("test_score must be a finite number".into());
+        }
+    }
+    if let Some(v) = noise_band {
+        if !v.is_finite() || v < 0.0 {
+            return Err("noise_band must be a finite non-negative number".into());
+        }
+    }
+    if let Some(v) = quality_floor {
+        if !v.is_finite() {
+            return Err("quality_floor must be a finite number".into());
+        }
+    }
+    let Some(test) = test_score else {
+        return Ok(None);
+    };
+    let eps = 1e-9;
+    if let Some(floor) = quality_floor {
+        if test + eps < floor {
+            return Ok(Some(EvalEvaluation {
+                verdict: "below_floor",
+                should_revert: true,
+                guidance: format!(
+                    "Held-out test score ({test:.3}) dropped below quality_floor ({floor:.3}). Revert this change to your previous best commit before testing another hypothesis."
+                ),
+                effective_noise_band: noise_band,
+                effective_quality_floor: quality_floor,
+            }));
+        }
+    }
+    let Some(prev_best_test) = best_test_score else {
+        return Ok(Some(EvalEvaluation {
+            verdict: "improved",
+            should_revert: false,
+            guidance: format!(
+                "Baseline eval recorded on held-out test ({test:.3}). Keep this as your reference commit and test one isolated change per round."
+            ),
+            effective_noise_band: noise_band,
+            effective_quality_floor: quality_floor,
+        }));
+    };
+    let band = noise_band.unwrap_or(0.0).max(0.0);
+    let test_delta = test - prev_best_test;
+    if test_delta > band + eps {
+        return Ok(Some(EvalEvaluation {
+            verdict: "improved",
+            should_revert: false,
+            guidance: format!(
+                "Held-out test improved by {test_delta:+.3} ({prev_best_test:.3} -> {test:.3}, exceeds noise band {band:.3}). Keep this commit as the new best baseline."
+            ),
+            effective_noise_band: noise_band,
+            effective_quality_floor: quality_floor,
+        }));
+    }
+    let train_improved = match (train_score, best_train_score) {
+        (Some(tr), Some(prev_tr)) => tr - prev_tr > band + eps,
+        _ => false,
+    };
+    if train_improved {
+        let tr = train_score.unwrap_or_default();
+        let prev_tr = best_train_score.unwrap_or_default();
+        return Ok(Some(EvalEvaluation {
+            verdict: "overfit",
+            should_revert: true,
+            guidance: format!(
+                "Overfit detected: train improved ({prev_tr:.3} -> {tr:.3}) while held-out test stayed flat or dropped ({prev_best_test:.3} -> {test:.3}, delta {test_delta:+.3}, noise band {band:.3}). Revert this edit and fix the general root cause on train failures instead of case-fitting."
+            ),
+            effective_noise_band: noise_band,
+            effective_quality_floor: quality_floor,
+        }));
+    }
+    let guidance = if test_delta < -(band + eps) {
+        format!(
+            "Held-out test regressed by {test_delta:+.3} ({prev_best_test:.3} -> {test:.3}, noise band {band:.3}). Revert this edit before testing a different hypothesis."
+        )
+    } else {
+        format!(
+            "Held-out test delta ({test_delta:+.3}) is within the noise band ({band:.3}). Revert this edit so noisy churn does not accumulate."
+        )
+    };
+    Ok(Some(EvalEvaluation {
+        verdict: "within_noise",
+        should_revert: true,
+        guidance,
+        effective_noise_band: noise_band,
+        effective_quality_floor: quality_floor,
+    }))
+}
+
+pub fn consecutive_eval_stall(attempts: &[ReasoningAttempt]) -> usize {
+    let mut streak = 0usize;
+    for attempt in attempts.iter().rev() {
+        match attempt.eval_verdict.as_deref() {
+            Some("improved") => break,
+            Some("within_noise" | "overfit" | "below_floor") => streak += 1,
+            _ => {}
+        }
+    }
+    streak
+}
+
 #[derive(Debug, Clone, FromRow)]
 struct ReasoningStateRow {
     task_id: Uuid,
@@ -297,10 +514,12 @@ struct ReasoningStateRow {
     updated_by_cli: Option<String>,
     updated_by_model: Option<String>,
     updated_at: DateTime<Utc>,
+    eval_state: Value,
 }
 
 impl From<ReasoningStateRow> for ReasoningState {
     fn from(row: ReasoningStateRow) -> Self {
+        let eval = parse_eval_state(&row.eval_state);
         Self {
             task_id: row.task_id,
             session_id: row.session_id,
@@ -319,6 +538,11 @@ impl From<ReasoningStateRow> for ReasoningState {
             updated_by_cli: row.updated_by_cli,
             updated_by_model: row.updated_by_model,
             updated_at: row.updated_at,
+            best_train_score: eval.best_train_score,
+            best_test_score: eval.best_test_score,
+            noise_band: eval.noise_band,
+            quality_floor: eval.quality_floor,
+            latest_eval_verdict: eval.latest_verdict,
         }
     }
 }
@@ -342,10 +566,12 @@ struct ReasoningAttemptRow {
     cost_usd: f64,
     duration_secs: i32,
     created_at: DateTime<Utc>,
+    eval_metrics: Value,
 }
 
 impl From<ReasoningAttemptRow> for ReasoningAttempt {
     fn from(row: ReasoningAttemptRow) -> Self {
+        let eval = parse_eval_metrics(&row.eval_metrics);
         Self {
             id: row.id,
             task_id: row.task_id,
@@ -364,6 +590,11 @@ impl From<ReasoningAttemptRow> for ReasoningAttempt {
             cost_usd: row.cost_usd,
             duration_secs: row.duration_secs,
             created_at: row.created_at,
+            train_score: eval.train_score,
+            test_score: eval.test_score,
+            noise_band: eval.noise_band,
+            quality_floor: eval.quality_floor,
+            eval_verdict: eval.verdict,
         }
     }
 }
@@ -389,6 +620,7 @@ struct SummaryRow {
     attempt_num: i32,
     active_cli: Option<String>,
     active_model: Option<String>,
+    eval_state: Option<Value>,
 }
 
 fn parse_string_list(value: &Value) -> Vec<String> {
@@ -556,6 +788,25 @@ pub fn render_reasoning_ledger(
     } else if let Some(score) = state.best_score {
         header.push(format!("Best score: {score:.3}"));
     }
+    let mut eval_parts: Vec<String> = Vec::new();
+    if let Some(t) = state.best_test_score {
+        eval_parts.push(format!("test {t:.3}"));
+    }
+    if let Some(tr) = state.best_train_score {
+        eval_parts.push(format!("train {tr:.3}"));
+    }
+    if let Some(band) = state.noise_band {
+        eval_parts.push(format!("noise +/-{band:.3}"));
+    }
+    if let Some(floor) = state.quality_floor {
+        eval_parts.push(format!("floor {floor:.3}"));
+    }
+    if let Some(verdict) = state.latest_eval_verdict.as_deref() {
+        eval_parts.push(format!("verdict {verdict}"));
+    }
+    if !eval_parts.is_empty() {
+        header.push(format!("Eval: {}", eval_parts.join(", ")));
+    }
     sections.push(header.join(" | "));
     if !state.pinned_guidance.trim().is_empty() {
         sections.push(format!("Pinned owner guidance: {}", clip_text(state.pinned_guidance.trim(), 500)));
@@ -605,6 +856,13 @@ pub fn render_reasoning_ledger(
             .map(|a| {
                 let model = if a.model.is_empty() { a.cli.as_str() } else { a.model.as_str() };
                 let score = a.score.map(|s| format!(" score={s:.3}")).unwrap_or_default();
+                let train = a.train_score.map(|s| format!(" train={s:.3}")).unwrap_or_default();
+                let test = a.test_score.map(|s| format!(" test={s:.3}")).unwrap_or_default();
+                let verdict = a
+                    .eval_verdict
+                    .as_deref()
+                    .map(|v| format!(" verdict={v}"))
+                    .unwrap_or_default();
                 let sha = a
                     .git_sha
                     .as_deref()
@@ -616,7 +874,7 @@ pub fn render_reasoning_ledger(
                 } else {
                     clip_text(a.key_learning.trim(), 140)
                 };
-                format!("- #{} [{} | {model}{score}{sha}]: {learning}", a.attempt_num, a.outcome)
+                format!("- #{} [{} | {model}{score}{train}{test}{verdict}{sha}]: {learning}", a.attempt_num, a.outcome)
             })
             .collect();
         sections.push(format!("Recent attempts:\n{}", recent.join("\n")));
@@ -625,10 +883,20 @@ pub fn render_reasoning_ledger(
 }
 
 pub fn assumption_challenge_nudge(attempts: &[ReasoningAttempt], dead_ends: &[String]) -> String {
-    let mut lines = vec![
-        "[persistent reasoning: challenge your assumptions]".to_string(),
-        "The last two or more attempts did not improve the result. Stop patching the same idea. Question your core assumption, check the evidence directly, and choose a materially different approach.".to_string(),
-    ];
+    let eval_stall = consecutive_eval_stall(attempts);
+    let mut lines = if eval_stall >= EVAL_STALL_BUCKET_STREAK {
+        vec![
+            "[persistent reasoning: eval stall - bucket train failures]".to_string(),
+            format!(
+                "The last {eval_stall} eval rounds produced no held-out test gain above the noise band. Pause edits, bucket the remaining train-split failures by root cause (never inspect held-out test inputs), and switch to a new structural hypothesis."
+            ),
+        ]
+    } else {
+        vec![
+            "[persistent reasoning: challenge your assumptions]".to_string(),
+            "The last two or more attempts did not improve the result. Stop patching the same idea. Question your core assumption, check the evidence directly, and choose a materially different approach.".to_string(),
+        ]
+    };
     let recent: Vec<String> = attempts
         .iter()
         .rev()
@@ -640,7 +908,13 @@ pub fn assumption_challenge_nudge(attempts: &[ReasoningAttempt], dead_ends: &[St
             } else {
                 a.approach.trim()
             };
-            format!("- Attempt #{} ({}): {}", a.attempt_num, a.outcome, clip_text(detail, 180))
+            let eval_tag = match (a.train_score, a.test_score, a.eval_verdict.as_deref()) {
+                (Some(tr), Some(te), Some(v)) => format!(" | train={tr:.3} test={te:.3} {v}"),
+                (None, Some(te), Some(v)) => format!(" | test={te:.3} {v}"),
+                (_, _, Some(v)) => format!(" | {v}"),
+                _ => String::new(),
+            };
+            format!("- Attempt #{} ({}{eval_tag}): {}", a.attempt_num, a.outcome, clip_text(detail, 180))
         })
         .collect();
     if !recent.is_empty() {
@@ -765,10 +1039,10 @@ pub(crate) async fn ensure_reasoning_state_in(
            SET session_id = COALESCE(quest_reasoning_state.session_id, EXCLUDED.session_id),
                deadline_at = COALESCE(EXCLUDED.deadline_at, quest_reasoning_state.deadline_at),
                paused_remaining_secs = EXCLUDED.paused_remaining_secs
-         RETURNING task_id, session_id, revision, deadline_at, paused_remaining_secs,
-                   best_attempt_id, best_score, best_git_sha, hypothesis, pinned_guidance,
-                   open_questions, dead_ends, constraints_status, next_plan,
-                   updated_by_cli, updated_by_model, updated_at",
+        RETURNING task_id, session_id, revision, deadline_at, paused_remaining_secs,
+                  best_attempt_id, best_score, best_git_sha, hypothesis, pinned_guidance,
+                  open_questions, dead_ends, constraints_status, next_plan,
+                  updated_by_cli, updated_by_model, updated_at, eval_state",
     )
     .bind(task_id)
     .bind(session_id)
@@ -802,7 +1076,7 @@ impl WorldStore {
             "SELECT task_id, session_id, revision, deadline_at, paused_remaining_secs,
                     best_attempt_id, best_score, best_git_sha, hypothesis, pinned_guidance,
                     open_questions, dead_ends, constraints_status, next_plan,
-                    updated_by_cli, updated_by_model, updated_at
+                    updated_by_cli, updated_by_model, updated_at, eval_state
              FROM quest_reasoning_state WHERE task_id = $1",
         )
         .bind(task_id)
@@ -832,6 +1106,11 @@ impl WorldStore {
                 updated_by_cli: None,
                 updated_by_model: None,
                 updated_at: Utc::now(),
+                best_train_score: None,
+                best_test_score: None,
+                noise_band: None,
+                quality_floor: None,
+                latest_eval_verdict: None,
             },
         };
         let attempts = self.list_reasoning_attempts(task_id, 50).await?;
@@ -848,7 +1127,7 @@ impl WorldStore {
         let rows = sqlx::query_as::<_, ReasoningAttemptRow>(
             "SELECT id, task_id, session_id, run_id, attempt_num, cli, model,
                     hypothesis, approach, outcome, score, checks_summary, git_sha,
-                    key_learning, cost_usd, duration_secs, created_at
+                    key_learning, cost_usd, duration_secs, created_at, eval_metrics
              FROM quest_reasoning_attempts
              WHERE task_id = $1
              ORDER BY attempt_num DESC
@@ -901,7 +1180,8 @@ impl WorldStore {
                  (SELECT s.model FROM agent_sessions s WHERE s.task_id = t.id AND s.role = 'task' AND s.status <> 'archived' ORDER BY s.updated_at DESC LIMIT 1),
                  rs.updated_by_model,
                  t.model
-               ) AS active_model
+              ) AS active_model,
+              rs.eval_state
              FROM agent_tasks t
              LEFT JOIN quest_reasoning_state rs ON rs.task_id = t.id
              WHERE t.id = ANY($1)
@@ -918,6 +1198,11 @@ impl WorldStore {
                 .map(parse_constraints)
                 .unwrap_or_default();
             let (checks_passed, checks_total) = count_checks(&constraints);
+            let eval = row
+                .eval_state
+                .as_ref()
+                .map(parse_eval_state)
+                .unwrap_or_default();
             out.insert(
                 row.task_id,
                 PersistentSummary {
@@ -930,6 +1215,11 @@ impl WorldStore {
                     checks_total,
                     active_cli: row.active_cli,
                     active_model: row.active_model,
+                    best_train_score: eval.best_train_score,
+                    best_test_score: eval.best_test_score,
+                    noise_band: eval.noise_band,
+                    quality_floor: eval.quality_floor,
+                    eval_verdict: eval.latest_verdict,
                 },
             );
         }
@@ -984,6 +1274,10 @@ impl WorldStore {
         .await?;
 
         let mut attempt_num = latest_attempt_num;
+        let mut eval_verdict_out: Option<String> = state.latest_eval_verdict.clone();
+        let mut eval_guidance_out: Option<String> = None;
+        let mut should_revert_out: Option<bool> = None;
+        let mut stall_bucket_out: Option<bool> = None;
 
         if !input.clock_only {
             let mut changed = false;
@@ -1011,14 +1305,37 @@ impl WorldStore {
                 state.constraints_status = clean_constraints(merged);
                 changed = true;
             }
+            let effective_noise_band = input.noise_band.or(state.noise_band);
+            let effective_quality_floor = input.quality_floor.or(state.quality_floor);
+            let eval_result = evaluate_eval_checkpoint(
+                input.train_score,
+                input.test_score,
+                state.best_train_score,
+                state.best_test_score,
+                effective_noise_band,
+                effective_quality_floor,
+            )
+            .map_err(|e| anyhow!(e))?;
+
+            if let Some(band) = input.noise_band {
+                state.noise_band = Some(band);
+                changed = true;
+            }
+            if let Some(floor) = input.quality_floor {
+                state.quality_floor = Some(floor);
+                changed = true;
+            }
+
             let record_attempt = input.outcome.is_some()
                 || input.approach.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || input.key_learning.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || input.score.is_some()
+                || input.train_score.is_some()
+                || input.test_score.is_some()
                 || input.checks_summary.is_some();
 
             if record_attempt {
-                let outcome = match input.outcome.as_deref() {
+                let raw_outcome = match input.outcome.as_deref() {
                     Some(raw) => validate_outcome(raw).map_err(|e| anyhow!(e))?,
                     None => "inconclusive",
                 };
@@ -1027,6 +1344,13 @@ impl WorldStore {
                         bail!("score must be a finite number");
                     }
                 }
+                let effective_score = input.score.or(input.test_score);
+                let outcome = match eval_result.as_ref().map(|e| e.verdict) {
+                    Some("improved") if raw_outcome != "blocked" => "improved",
+                    Some("overfit" | "below_floor") if raw_outcome != "blocked" => "regressed",
+                    Some("within_noise") if !matches!(raw_outcome, "regressed" | "blocked") => "inconclusive",
+                    _ => raw_outcome,
+                };
                 let checks = input
                     .checks_summary
                     .map(clean_constraints)
@@ -1042,14 +1366,21 @@ impl WorldStore {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(|s| clip_text(s, 64));
+                let stored_eval_metrics = StoredEvalMetrics {
+                    train_score: input.train_score,
+                    test_score: input.test_score,
+                    noise_band: effective_noise_band.filter(|_| input.train_score.is_some() || input.test_score.is_some()),
+                    quality_floor: effective_quality_floor.filter(|_| input.train_score.is_some() || input.test_score.is_some()),
+                    verdict: eval_result.as_ref().map(|e| e.verdict.to_string()),
+                };
                 attempt_num = latest_attempt_num + 1;
                 let attempt_id: Uuid = sqlx::query_scalar(
                     "INSERT INTO quest_reasoning_attempts (
                        task_id, session_id, run_id, attempt_num, cli, model,
                        hypothesis, approach, outcome, score, checks_summary,
-                       git_sha, key_learning, cost_usd, duration_secs
+                       git_sha, key_learning, cost_usd, duration_secs, eval_metrics
                      )
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                      RETURNING id",
                 )
                 .bind(task_id)
@@ -1061,32 +1392,80 @@ impl WorldStore {
                 .bind(&state.hypothesis)
                 .bind(clip_text(input.approach.as_deref().unwrap_or("").trim(), MAX_TEXT_FIELD_CHARS))
                 .bind(outcome)
-                .bind(input.score)
+                .bind(effective_score)
                 .bind(serde_json::to_value(&checks)?)
                 .bind(git_sha.as_deref())
                 .bind(clip_text(input.key_learning.as_deref().unwrap_or("").trim(), MAX_TEXT_FIELD_CHARS))
                 .bind(input.cost_usd.unwrap_or(0.0).max(0.0))
                 .bind(input.duration_secs.unwrap_or(0).max(0))
+                .bind(serde_json::to_value(&stored_eval_metrics)?)
                 .fetch_one(&mut *tx)
                 .await?;
 
-                let is_new_best = match (input.score, state.best_score) {
-                    (Some(new), Some(prev)) => new > prev || (outcome == "improved" && new >= prev),
-                    (Some(_), None) => true,
-                    (None, None) => outcome == "improved" && git_sha.is_some(),
-                    (None, Some(_)) => false,
-                };
-                if is_new_best {
-                    state.best_attempt_id = Some(attempt_id);
-                    if input.score.is_some() {
-                        state.best_score = input.score;
+                if let Some(ev) = eval_result {
+                    state.latest_eval_verdict = Some(ev.verdict.to_string());
+                    eval_verdict_out = Some(ev.verdict.to_string());
+                    should_revert_out = Some(ev.should_revert);
+                    let mut guidance = ev.guidance;
+                    if ev.verdict == "improved" {
+                        state.best_attempt_id = Some(attempt_id);
+                        if effective_score.is_some() {
+                            state.best_score = effective_score;
+                        }
+                        if input.test_score.is_some() {
+                            state.best_test_score = input.test_score;
+                        }
+                        if input.train_score.is_some() {
+                            state.best_train_score = input.train_score;
+                        }
+                        if git_sha.is_some() {
+                            state.best_git_sha = git_sha;
+                        }
+                    } else {
+                        let recent_eval_rows: Vec<(Value,)> = sqlx::query_as(
+                            "SELECT eval_metrics FROM quest_reasoning_attempts
+                             WHERE task_id = $1
+                             ORDER BY attempt_num DESC
+                             LIMIT 10",
+                        )
+                        .bind(task_id)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                        let mut stall_streak = 0usize;
+                        for (val,) in recent_eval_rows {
+                            match parse_eval_metrics(&val).verdict.as_deref() {
+                                Some("improved") => break,
+                                Some("within_noise" | "overfit" | "below_floor") => stall_streak += 1,
+                                _ => {}
+                            }
+                        }
+                        if stall_streak >= EVAL_STALL_BUCKET_STREAK {
+                            stall_bucket_out = Some(true);
+                            guidance.push_str(&format!(
+                                " Stall detected ({stall_streak} rounds without held-out gain): pause edits, bucket remaining train failures by root cause, and switch to a new structural hypothesis."
+                            ));
+                        }
                     }
-                    if git_sha.is_some() {
+                    eval_guidance_out = Some(guidance);
+                } else {
+                    let is_new_best = match (effective_score, state.best_score) {
+                        (Some(new), Some(prev)) => new > prev || (outcome == "improved" && new >= prev),
+                        (Some(_), None) => true,
+                        (None, None) => outcome == "improved" && git_sha.is_some(),
+                        (None, Some(_)) => false,
+                    };
+                    if is_new_best {
+                        state.best_attempt_id = Some(attempt_id);
+                        if effective_score.is_some() {
+                            state.best_score = effective_score;
+                        }
+                        if git_sha.is_some() {
+                            state.best_git_sha = git_sha;
+                        }
+                    } else if state.best_git_sha.is_none() && git_sha.is_some() && outcome == "improved" {
                         state.best_git_sha = git_sha;
+                        state.best_attempt_id = Some(attempt_id);
                     }
-                } else if state.best_git_sha.is_none() && git_sha.is_some() && outcome == "improved" {
-                    state.best_git_sha = git_sha;
-                    state.best_attempt_id = Some(attempt_id);
                 }
                 changed = true;
             } else if let Some(sha) = input
@@ -1103,6 +1482,13 @@ impl WorldStore {
 
             if changed {
                 state.revision += 1;
+                let stored_eval_state = StoredEvalState {
+                    best_train_score: state.best_train_score,
+                    best_test_score: state.best_test_score,
+                    noise_band: state.noise_band,
+                    quality_floor: state.quality_floor,
+                    latest_verdict: state.latest_eval_verdict.clone(),
+                };
                 sqlx::query(
                     "UPDATE quest_reasoning_state
                      SET session_id = COALESCE($2, session_id),
@@ -1119,6 +1505,7 @@ impl WorldStore {
                          next_plan = $13,
                          updated_by_cli = $14,
                          updated_by_model = $15,
+                         eval_state = $16,
                          updated_at = NOW()
                      WHERE task_id = $1",
                 )
@@ -1137,6 +1524,7 @@ impl WorldStore {
                 .bind(&state.next_plan)
                 .bind(cli)
                 .bind(model)
+                .bind(serde_json::to_value(&stored_eval_state)?)
                 .execute(&mut *tx)
                 .await?;
 
@@ -1148,6 +1536,9 @@ impl WorldStore {
                         "attempt_num": attempt_num,
                         "best_score": state.best_score,
                         "best_git_sha": state.best_git_sha,
+                        "best_train_score": state.best_train_score,
+                        "best_test_score": state.best_test_score,
+                        "eval_verdict": state.latest_eval_verdict,
                         "cli": cli,
                         "model": model,
                         "quiet": true,
@@ -1187,6 +1578,14 @@ impl WorldStore {
             budget_left_usd,
             wakes_left,
             revision: state.revision,
+            best_train_score: state.best_train_score,
+            best_test_score: state.best_test_score,
+            noise_band: state.noise_band,
+            quality_floor: state.quality_floor,
+            eval_verdict: eval_verdict_out,
+            eval_guidance: eval_guidance_out,
+            should_revert: should_revert_out,
+            stall_bucket_recommended: stall_bucket_out,
         })
     }
 
@@ -1741,6 +2140,11 @@ mod tests {
             updated_by_cli: Some("claude".into()),
             updated_by_model: Some("claude-sonnet-4".into()),
             updated_at: now,
+            best_train_score: None,
+            best_test_score: None,
+            noise_band: None,
+            quality_floor: None,
+            latest_eval_verdict: None,
         };
         let attempts: Vec<ReasoningAttempt> = (1..=6)
             .map(|i| ReasoningAttempt {
@@ -1761,6 +2165,11 @@ mod tests {
                 cost_usd: 0.42,
                 duration_secs: 90,
                 created_at: now,
+                train_score: None,
+                test_score: None,
+                noise_band: None,
+                quality_floor: None,
+                eval_verdict: None,
             })
             .collect();
 
@@ -1794,6 +2203,11 @@ mod tests {
             cost_usd: 0.0,
             duration_secs: 0,
             created_at: now,
+            train_score: None,
+            test_score: None,
+            noise_band: None,
+            quality_floor: None,
+            eval_verdict: None,
         };
         assert_eq!(consecutive_non_improving(&[mk(1, "improved"), mk(2, "inconclusive"), mk(3, "regressed")]), 2);
         assert_eq!(consecutive_non_improving(&[mk(1, "regressed"), mk(2, "improved")]), 0);
@@ -1812,6 +2226,76 @@ mod tests {
         let step2 = next_escalation_step(&chain, "claude", "claude-opus-4").unwrap();
         assert_eq!((step2.cli.as_deref(), step2.model.as_str()), (Some("codex"), "gpt-6.3-astra"));
         assert!(next_escalation_step(&chain, "codex", "gpt-6.3-astra").is_none());
+    }
+
+    #[test]
+    fn eval_checkpoint_verdicts_and_stall_nudge() {
+        let baseline = evaluate_eval_checkpoint(Some(0.72), Some(0.70), None, None, Some(0.02), Some(0.65))
+            .unwrap()
+            .unwrap();
+        assert_eq!(baseline.verdict, "improved");
+        assert!(!baseline.should_revert);
+
+        let real_gain = evaluate_eval_checkpoint(Some(0.78), Some(0.76), Some(0.72), Some(0.70), Some(0.02), Some(0.65))
+            .unwrap()
+            .unwrap();
+        assert_eq!(real_gain.verdict, "improved");
+        assert!(!real_gain.should_revert);
+
+        let noisy = evaluate_eval_checkpoint(Some(0.79), Some(0.77), Some(0.78), Some(0.76), Some(0.02), Some(0.65))
+            .unwrap()
+            .unwrap();
+        assert_eq!(noisy.verdict, "within_noise");
+        assert!(noisy.should_revert);
+
+        let overfit = evaluate_eval_checkpoint(Some(0.88), Some(0.765), Some(0.78), Some(0.76), Some(0.02), Some(0.65))
+            .unwrap()
+            .unwrap();
+        assert_eq!(overfit.verdict, "overfit");
+        assert!(overfit.should_revert);
+        assert!(overfit.guidance.contains("Overfit"));
+
+        let below = evaluate_eval_checkpoint(Some(0.90), Some(0.60), Some(0.78), Some(0.76), Some(0.02), Some(0.65))
+            .unwrap()
+            .unwrap();
+        assert_eq!(below.verdict, "below_floor");
+        assert!(below.should_revert);
+        assert!(below.guidance.contains("quality_floor"));
+
+        assert!(evaluate_eval_checkpoint(Some(0.5), Some(0.5), None, None, Some(-0.01), None).is_err());
+        assert!(evaluate_eval_checkpoint(Some(f64::NAN), Some(0.5), None, None, None, None).is_err());
+        assert!(evaluate_eval_checkpoint(Some(0.5), None, None, None, Some(0.02), None).unwrap().is_none());
+
+        let now = Utc::now();
+        let mk_eval = |num: i32, verdict: &str| ReasoningAttempt {
+            id: Uuid::new_v4(),
+            task_id: Uuid::new_v4(),
+            session_id: None,
+            run_id: None,
+            attempt_num: num,
+            cli: "omp".into(),
+            model: "gemini-4-neon".into(),
+            hypothesis: String::new(),
+            approach: "Edit prompt".into(),
+            outcome: if verdict == "improved" { "improved" } else { "inconclusive" }.into(),
+            score: Some(0.76),
+            checks_summary: vec![],
+            git_sha: Some("abc12345".into()),
+            key_learning: "Tried phrasing tweak".into(),
+            cost_usd: 0.0,
+            duration_secs: 0,
+            created_at: now,
+            train_score: Some(0.84),
+            test_score: Some(0.76),
+            noise_band: Some(0.02),
+            quality_floor: Some(0.65),
+            eval_verdict: Some(verdict.into()),
+        };
+        let stalled = vec![mk_eval(1, "improved"), mk_eval(2, "within_noise"), mk_eval(3, "overfit")];
+        assert_eq!(consecutive_eval_stall(&stalled), 2);
+        let nudge = assumption_challenge_nudge(&stalled, &[]);
+        assert!(nudge.contains("bucket the remaining train-split failures"));
+        assert!(nudge.contains("overfit"));
     }
 
     #[tokio::test]
@@ -2041,6 +2525,171 @@ mod tests {
         assert!(hyp_hits.quests.iter().any(|q| q.id == task_id), "search should match reasoning hypothesis");
         let learn_hits = store.search(owner, crate::access::Role::Admin, org, &unique_learning, 10).await?;
         assert!(learn_hits.quests.iter().any(|q| q.id == task_id), "search should match attempt key_learning");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn eval_guard_db_round_trip() -> Result<()> {
+        let Some(url) = crate::test_db::url().await? else {
+            return Ok(());
+        };
+        let options = url.parse::<sqlx::postgres::PgConnectOptions>()?.statement_cache_capacity(0);
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(2).connect_with(options).await?;
+        let store = WorldStore::new(pool.clone());
+
+        let owner: Uuid = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(format!("{}@evalguard.test", Uuid::new_v4()))
+            .fetch_one(&pool)
+            .await?;
+        let org: Uuid = sqlx::query_scalar("INSERT INTO orgs (name, slug) VALUES ('Eval Org', $1) RETURNING id")
+            .bind(format!("eval-org-{}", &Uuid::new_v4().simple().to_string()[..8]))
+            .fetch_one(&pool)
+            .await?;
+        let slug = format!("ev{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let agent_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_profiles (slug, name, cli, model, owner_user_id, org_id, approval_mode)
+             VALUES ($1, 'EvalAgent', 'omp', 'gemini-4-neon', $2, $3, 'auto') RETURNING id",
+        )
+        .bind(&slug)
+        .bind(owner)
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+        let task_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO agent_tasks (title, description, status, user_id, org_id, assigned_agent_id, persistent_mode)
+             VALUES ('Hillclimb prompt', 'Tune classifier', 'in_progress', $1, $2, $3, TRUE) RETURNING id",
+        )
+        .bind(owner)
+        .bind(org)
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await?;
+
+        let r1 = store
+            .record_reasoning_checkpoint(
+                task_id,
+                None,
+                None,
+                "omp",
+                "gemini-4-neon",
+                ReasoningCheckpointInput {
+                    hypothesis: Some("5-pass baseline".into()),
+                    approach: Some("Baseline measurement".into()),
+                    train_score: Some(0.72),
+                    test_score: Some(0.70),
+                    noise_band: Some(0.02),
+                    quality_floor: Some(0.68),
+                    git_sha: Some("base1111".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(r1.eval_verdict.as_deref(), Some("improved"));
+        assert_eq!(r1.should_revert, Some(false));
+        assert_eq!(r1.best_test_score, Some(0.70));
+        assert_eq!(r1.best_train_score, Some(0.72));
+        assert_eq!(r1.best_git_sha.as_deref(), Some("base1111"));
+
+        let r2 = store
+            .record_reasoning_checkpoint(
+                task_id,
+                None,
+                None,
+                "omp",
+                "gemini-4-neon",
+                ReasoningCheckpointInput {
+                    approach: Some("Add structured decision boundary".into()),
+                    train_score: Some(0.80),
+                    test_score: Some(0.78),
+                    git_sha: Some("good2222".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(r2.eval_verdict.as_deref(), Some("improved"));
+        assert_eq!(r2.best_test_score, Some(0.78));
+        assert_eq!(r2.best_train_score, Some(0.80));
+        assert_eq!(r2.best_git_sha.as_deref(), Some("good2222"));
+
+        let r3 = store
+            .record_reasoning_checkpoint(
+                task_id,
+                None,
+                None,
+                "omp",
+                "gemini-4-neon",
+                ReasoningCheckpointInput {
+                    approach: Some("Small wording tweak".into()),
+                    train_score: Some(0.81),
+                    test_score: Some(0.79),
+                    git_sha: Some("noisy333".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(r3.eval_verdict.as_deref(), Some("within_noise"));
+        assert_eq!(r3.should_revert, Some(true));
+        assert_eq!(r3.best_test_score, Some(0.78));
+        assert_eq!(r3.best_git_sha.as_deref(), Some("good2222"));
+
+        let r4 = store
+            .record_reasoning_checkpoint(
+                task_id,
+                None,
+                None,
+                "omp",
+                "gemini-4-neon",
+                ReasoningCheckpointInput {
+                    approach: Some("Memorize train edge cases".into()),
+                    train_score: Some(0.92),
+                    test_score: Some(0.77),
+                    git_sha: Some("over4444".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(r4.eval_verdict.as_deref(), Some("overfit"));
+        assert_eq!(r4.should_revert, Some(true));
+        assert_eq!(r4.stall_bucket_recommended, Some(true));
+        assert_eq!(r4.best_test_score, Some(0.78));
+        assert_eq!(r4.best_git_sha.as_deref(), Some("good2222"));
+
+        let r5 = store
+            .record_reasoning_checkpoint(
+                task_id,
+                None,
+                None,
+                "omp",
+                "gemini-4-neon",
+                ReasoningCheckpointInput {
+                    approach: Some("Swap to tiny model".into()),
+                    train_score: Some(0.66),
+                    test_score: Some(0.64),
+                    git_sha: Some("drop5555".into()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(r5.eval_verdict.as_deref(), Some("below_floor"));
+        assert_eq!(r5.should_revert, Some(true));
+        assert_eq!(r5.best_test_score, Some(0.78));
+        assert_eq!(r5.best_git_sha.as_deref(), Some("good2222"));
+
+        let ledger = store.reasoning_ledger(task_id).await?.unwrap();
+        assert_eq!(ledger.state.best_test_score, Some(0.78));
+        assert_eq!(ledger.state.best_train_score, Some(0.80));
+        assert_eq!(ledger.state.noise_band, Some(0.02));
+        assert_eq!(ledger.state.quality_floor, Some(0.68));
+        assert_eq!(ledger.state.latest_eval_verdict.as_deref(), Some("below_floor"));
+        assert_eq!(ledger.attempts.len(), 5);
+        assert_eq!(ledger.attempts[2].eval_verdict.as_deref(), Some("within_noise"));
+        assert_eq!(ledger.attempts[3].eval_verdict.as_deref(), Some("overfit"));
+        assert_eq!(ledger.attempts[4].eval_verdict.as_deref(), Some("below_floor"));
+
+        let summary = store.persistent_summary_for_task(task_id).await?.unwrap();
+        assert_eq!(summary.best_test_score, Some(0.78));
+        assert_eq!(summary.best_train_score, Some(0.80));
+        assert_eq!(summary.eval_verdict.as_deref(), Some("below_floor"));
         Ok(())
     }
 }

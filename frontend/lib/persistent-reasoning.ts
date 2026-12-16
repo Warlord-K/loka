@@ -100,7 +100,58 @@ export function persistentSummaryFromLedger(
     checks_total: constraints.length,
     active_cli: ledger.state.updated_by_cli ?? latest?.cli ?? previous?.active_cli ?? null,
     active_model: ledger.state.updated_by_model ?? latest?.model ?? previous?.active_model ?? null,
+    best_train_score: ledger.state.best_train_score ?? previous?.best_train_score ?? null,
+    best_test_score: ledger.state.best_test_score ?? previous?.best_test_score ?? null,
+    noise_band: ledger.state.noise_band ?? previous?.noise_band ?? null,
+    quality_floor: ledger.state.quality_floor ?? previous?.quality_floor ?? null,
+    eval_verdict: ledger.state.latest_eval_verdict ?? previous?.eval_verdict ?? null,
   };
+}
+
+export type EvalVerdictTone = "ok" | "muted" | "warn" | "danger";
+
+export function formatEvalMetric(value: number | null | undefined): string | null {
+  if (value === null || value === undefined || !Number.isFinite(value)) return null;
+  return Number.isInteger(value) ? String(value) : Number(value.toFixed(3)).toString();
+}
+
+export function evalVerdictMeta(verdict: string | null | undefined): { label: string; tone: EvalVerdictTone } | null {
+  switch (verdict) {
+    case "improved":
+      return { label: "Improved", tone: "ok" };
+    case "within_noise":
+      return { label: "Within noise", tone: "muted" };
+    case "overfit":
+      return { label: "Overfit", tone: "warn" };
+    case "below_floor":
+      return { label: "Below floor", tone: "danger" };
+    default:
+      return null;
+  }
+}
+
+export function hasEvalGuardMetrics(
+  source:
+    | {
+        best_train_score?: number | null;
+        best_test_score?: number | null;
+        noise_band?: number | null;
+        quality_floor?: number | null;
+        latest_eval_verdict?: string | null;
+        eval_verdict?: string | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!source) return false;
+  const verdict = source.latest_eval_verdict ?? source.eval_verdict;
+  return (
+    source.best_test_score != null ||
+    source.best_train_score != null ||
+    source.noise_band != null ||
+    source.quality_floor != null ||
+    Boolean(verdict)
+  );
 }
 
 export interface AttemptCheckpointNode {
@@ -137,7 +188,8 @@ export function classifyAttemptCheckpoints(
     const prev = idx > 0 ? attempts[idx - 1] : null;
     const handoff = Boolean(prev && (prev.cli !== attempt.cli || prev.model !== attempt.model));
     const lowerThanBest = bestScore !== null && attempt.score !== null && attempt.score < bestScore;
-    const faded = !isBest && !isHead && (hasFailure || lowerThanBest);
+    const evalReverted = attempt.eval_verdict === "within_noise" || attempt.eval_verdict === "overfit" || attempt.eval_verdict === "below_floor";
+    const faded = !isBest && !isHead && (hasFailure || lowerThanBest || evalReverted);
     return {
       attempt,
       isBest,

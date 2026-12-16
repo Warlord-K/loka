@@ -8,7 +8,7 @@ import { qk } from "@/lib/query-keys";
 import { cn } from "@/lib/utils";
 import { worldApi, type Person, type WorldAgent } from "@/lib/world";
 import { teamsApi, type Team, type TeamDraft, type TeamQuest } from "@/lib/teams";
-import { CollapsibleContent, CollapsibleSwap, WSelect } from "./controls";
+import { CollapsibleContent, CollapsibleSwap, WSelect, TextArea } from "./controls";
 import { WorldLinkButton } from "./message-links";
 import { quoteProps } from "./quote";
 import { BTN_DANGER, BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY, BTN_SECONDARY_SM, FOCUS, INPUT, ITEM_CARD, PILL_NEUTRAL, SURFACE } from "./styles";
@@ -116,8 +116,8 @@ function TeamEditor({
           <input className={INPUT} placeholder="#channel (optional)" value={draft.channel ?? ""} onChange={(e) => setDraft({ ...draft, channel: e.target.value })} aria-label="Team channel name" />
         )}
       </div>
-      <textarea className={cn(INPUT, "block min-h-16 w-full")} placeholder="What the team is for" value={draft.purpose} onChange={(e) => setDraft({ ...draft, purpose: e.target.value })} aria-label="Team purpose" />
-      <textarea className={cn(INPUT, "block min-h-14 w-full")} placeholder="Team rules, one per line (optional)" value={draft.rules} onChange={(e) => setDraft({ ...draft, rules: e.target.value })} aria-label="Team rules" />
+      <TextArea minRows={3} className={cn(INPUT, "block w-full")} placeholder="What the team is for" value={draft.purpose} onChange={(e) => setDraft({ ...draft, purpose: e.target.value })} aria-label="Team purpose" />
+      <TextArea minRows={2} className={cn(INPUT, "block w-full")} placeholder="Team rules, one per line (optional)" value={draft.rules} onChange={(e) => setDraft({ ...draft, rules: e.target.value })} aria-label="Team rules" />
       <div>
         <p className="mb-2 text-w-xs font-medium text-w-muted">Agents. Tap the star to pick the lead.</p>
         {agents.length === 0 ? (
@@ -224,7 +224,7 @@ function QuestForm({ team, onDone }: { team: Team; onDone: () => void }) {
   return (
     <form onSubmit={submit} className="mt-3 animate-[fade-in_180ms_ease-out] space-y-2 border-t border-w-line pt-3 motion-reduce:animate-none">
       <input className={cn(INPUT, "w-full")} placeholder="Task title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Task title" />
-      <textarea className={cn(INPUT, "block min-h-14 w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Task description" />
+      <TextArea minRows={2} className={cn(INPUT, "block w-full")} placeholder="What done looks like" value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Task description" />
       {error && <p role="alert" className="text-w-sm text-w-danger">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onDone} className={BTN_SECONDARY}>

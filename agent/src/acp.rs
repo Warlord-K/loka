@@ -352,12 +352,13 @@ impl AcpProc {
     }
 
     pub async fn shutdown(mut self) {
-        drop(self.stdin);
-        if tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await.is_err() {
-            if let Err(error) = self.child.kill().await {
-                warn!(%error, "Could not stop the warm ACP server");
-            }
-        }
+        crate::cli::shutdown_child_tree(
+            &mut self.child,
+            self.stdin,
+            Duration::from_secs(3),
+            "warm ACP server",
+        )
+        .await;
     }
 }
 

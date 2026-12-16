@@ -242,54 +242,91 @@ impl Server {
             }
             "search_catalog" => {
                 let category = match arg("category") {
-                    Some(raw) => Some(
+                    Some(raw) if !raw.eq_ignore_ascii_case("all") => Some(
                         loka_shared::kit_catalog::CatalogCategory::parse(raw)
                             .ok_or_else(|| anyhow!("unknown catalog category {raw}"))?,
                     ),
-                    None => None,
+                    _ => None,
                 };
                 let kind = match arg("kind") {
                     Some(raw) => Some(
-                        loka_shared::kit_catalog::CatalogItemKind::parse(raw)
+                        loka_shared::marketplace::MarketplaceKindFilter::parse(raw)
                             .ok_or_else(|| anyhow!("unknown catalog kind {raw}"))?,
+                    ),
+                    None => None,
+                };
+                let source = match arg("source") {
+                    Some(raw) => Some(
+                        loka_shared::marketplace::MarketplaceSourceFilter::parse(raw)
+                            .ok_or_else(|| anyhow!("unknown catalog source {raw}"))?,
                     ),
                     None => None,
                 };
                 let items = self
                     .store
+                    .list_marketplace(&loka_shared::marketplace::MarketplaceQuery {
+                        q: arg("query").map(str::to_string),
+                        kind,
+                        category,
+                        source,
+                        sort: Some(loka_shared::marketplace::MarketplaceSort::Featured),
+                    })
+                    .await?;
+                if items.is_empty() {
+                    return Ok("No Marketplace tools, skills, or kits matched that search. Try broader words or leave query empty to browse everything.".into());
+                }
+                let official_status: std::collections::HashMap<String, loka_shared::kit_catalog::CatalogItemView> = self
+                    .store
                     .kit_catalog_for(
                         self.caller.owner_user_id,
                         self.caller.org_id,
                         self.admin_reach().await,
-                        arg("query"),
-                        category,
-                        kind,
+                        None,
+                        None,
+                        None,
                     )
-                    .await?;
-                if items.is_empty() {
-                    return Ok("No catalog tools or skills matched that search. Try broader words or leave query empty to browse everything.".into());
-                }
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|v| (v.slug.clone(), v))
+                    .collect();
                 let lines: Vec<String> = items
                     .into_iter()
                     .take(12)
                     .map(|item| {
-                        let kind_label = match item.kind {
-                            loka_shared::kit_catalog::CatalogItemKind::McpServer => "MCP server",
-                            loka_shared::kit_catalog::CatalogItemKind::Skill => "Skill",
+                        let kind_label = match item.kind.as_str() {
+                            "mcp_server" => "MCP server",
+                            "skill" => "Skill",
+                            "agent" => "Agent setup",
+                            "team" => "Team setup",
+                            other => other,
                         };
-                        let state = if item.installed {
-                            "installed".to_string()
-                        } else if !item.missing_keys.is_empty() {
-                            format!("needs key: {}", item.missing_keys.join(", "))
-                        } else if item.auth_kind == loka_shared::kit_catalog::CatalogAuthKind::Oauth {
-                            "1-click OAuth".to_string()
+                        let source_label = match item.source {
+                            loka_shared::marketplace::MarketplaceItemSource::Official => "Official",
+                            loka_shared::marketplace::MarketplaceItemSource::Community => "Community",
+                        };
+                        let state = if let Some(slug) = item.slug.as_deref() {
+                            if let Some(view) = official_status.get(slug) {
+                                if view.installed {
+                                    "installed".to_string()
+                                } else if !view.missing_keys.is_empty() {
+                                    format!("needs key: {}", view.missing_keys.join(", "))
+                                } else if view.auth_kind == loka_shared::kit_catalog::CatalogAuthKind::Oauth {
+                                    "1-click OAuth".to_string()
+                                } else {
+                                    "ready to install".to_string()
+                                }
+                            } else {
+                                item.safety_label.clone()
+                            }
                         } else {
-                            "ready to install".to_string()
+                            format!("{}, by {}", item.safety_label, item.author)
                         };
                         format!(
-                            "- catalog:{} | {} ({}, {}, {}) - {}",
-                            item.slug,
-                            item.name,
+                            "- {} | {} ({}, {}, {}, {}) - {}",
+                            item.canonical_ref,
+                            item.title,
+                            source_label,
                             kind_label,
                             item.category.as_str(),
                             state,
@@ -298,7 +335,7 @@ impl Server {
                     })
                     .collect();
                 Ok(format!(
-                    "{}\n\nPut catalog:<slug> alone on its own line in your reply to show a 1-click install card, or call install_catalog_item when you hold install and no OAuth or missing key is needed.",
+                    "{}\n\nPut catalog:<slug> or kit:<token> alone on its own line in your reply to show a 1-click install or preview card, or call install_catalog_item / install_kit.",
                     lines.join("\n")
                 ))
             }
@@ -370,6 +407,7 @@ impl Server {
                 let org = self.caller.org_id.ok_or_else(|| anyhow!("no organization for this agent"))?;
                 let kind = match arg("kind") {
                     Some(raw) => loka_shared::kits::KitKind::parse(raw)?,
+                    None if arg("skill").is_some() => loka_shared::kits::KitKind::Skill,
                     None if arg("team").is_some() => loka_shared::kits::KitKind::Team,
                     None => loka_shared::kits::KitKind::Agent,
                 };
@@ -386,6 +424,23 @@ impl Server {
                             .ok_or_else(|| anyhow!("no team called {key}; list_teams shows your person's teams"))?
                             .id
                     }
+                    loka_shared::kits::KitKind::Skill => {
+                        let key = need("skill")?;
+                        let skills = self
+                            .store
+                            .visible_skills(Some(owner), self.admin_reach().await, Some(org))
+                            .await?;
+                        let wanted = key.trim();
+                        skills
+                            .into_iter()
+                            .find(|s| {
+                                s.id.to_string().eq_ignore_ascii_case(wanted)
+                                    || s.name.eq_ignore_ascii_case(wanted)
+                                    || s.name.replace('_', "-").eq_ignore_ascii_case(&wanted.replace('_', "-"))
+                            })
+                            .ok_or_else(|| anyhow!("no skill called {key}; call kit to list installed skills"))?
+                            .id
+                    }
                 };
                 let req = loka_shared::kits::PublishKitRequest {
                     kind,
@@ -397,8 +452,8 @@ impl Server {
                 match self.store.publish_kit(owner, org, req).await {
                     Ok(published) => {
                         let mut out = format!(
-                            "Published {} setup \"{}\" (v{}).\nPreview & 1-click install link: {}\nSetup id: {}",
-                            published.kind, published.title, published.version, published.url, published.id
+                            "Published {} setup \"{}\" (v{}).\nPreview & 1-click install link: {}\nCard ref: kit:{}\nSetup id: {}",
+                            published.kind, published.title, published.version, published.url, published.token, published.id
                         );
                         if let Some(error) = published.share_error.as_deref() {
                             out.push_str(&format!("\n{error}"));

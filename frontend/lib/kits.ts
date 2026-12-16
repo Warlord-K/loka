@@ -82,10 +82,19 @@ export interface KitTeam {
   channel_name?: string | null;
 }
 
+export type KitKind = "agent" | "team" | "skill";
+
+export type MarketplaceStatus = "unlisted" | "pending_review" | "approved" | "rejected";
+export type MarketplaceItemSource = "official" | "community";
+export type MarketplaceKind = "skill" | "agent" | "team" | "mcp_server";
+export type MarketplaceSafetyTier = "prompt_only" | "needs_auth" | "runs_local_commands";
+export type MarketplaceSort = "featured" | "popular" | "newest";
+export type MarketplaceDecision = "approve" | "reject" | "feature" | "unfeature" | "unlist";
+
 export interface KitManifest {
   format: string;
   version: number;
-  kind: "agent" | "team";
+  kind: KitKind;
   agents: KitAgent[];
   skills: KitSkill[];
   mcp_servers: KitMcpServer[];
@@ -138,9 +147,10 @@ export interface PublishedKit {
   org_id: string;
   token: string;
   url: string;
-  kind: "agent" | "team";
+  kind: KitKind;
   source_agent_id: string | null;
   source_team_id: string | null;
+  source_skill_id?: string | null;
   title: string;
   summary: string;
   version: number;
@@ -150,6 +160,14 @@ export interface PublishedKit {
   revoked_at: string | null;
   expires_at: string | null;
   install_count: number;
+  marketplace_status: MarketplaceStatus;
+  marketplace_category?: string | null;
+  marketplace_tags?: string[];
+  marketplace_featured?: boolean;
+  author_display_name?: string | null;
+  marketplace_submitted_at?: string | null;
+  marketplace_reviewed_at?: string | null;
+  marketplace_review_note?: string | null;
   created_at: string;
   updated_at: string;
   share_error?: string;
@@ -158,7 +176,7 @@ export interface PublishedKit {
 export interface PublicKitPreview {
   id: string;
   token: string;
-  kind: "agent" | "team";
+  kind: KitKind;
   title: string;
   summary: string;
   version: number;
@@ -168,6 +186,71 @@ export interface PublicKitPreview {
   stdio_commands: KitStdioCommand[];
   schedule_actions?: KitScheduleAction[];
   install_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MarketplaceItem {
+  id: string;
+  canonical_ref: string;
+  source: MarketplaceItemSource;
+  kind: MarketplaceKind;
+  title: string;
+  summary: string;
+  category: string;
+  tags: string[];
+  featured: boolean;
+  author: string;
+  safety_tier: MarketplaceSafetyTier;
+  safety_label: string;
+  install_count: number;
+  version: number;
+  slug?: string;
+  token?: string;
+  connector_provider?: string;
+  auth_kind?: "none" | "oauth" | "api_key";
+  required_keys: string[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface MarketplaceItemDetail {
+  item: MarketplaceItem;
+  skill_markdown?: string | null;
+  install_spec?: Record<string, unknown> | null;
+  kit_preview?: PublicKitPreview | null;
+}
+
+export interface AdminMarketplaceSubmission {
+  id: string;
+  token: string;
+  canonical_ref: string;
+  url: string;
+  kind: KitKind;
+  title: string;
+  summary: string;
+  version: number;
+  author_display_name: string;
+  owner_user_id: string;
+  owner_name: string | null;
+  org_id: string;
+  org_name: string | null;
+  marketplace_status: MarketplaceStatus;
+  marketplace_category: string | null;
+  marketplace_tags: string[];
+  marketplace_featured: boolean;
+  marketplace_submitted_at: string | null;
+  marketplace_reviewed_at: string | null;
+  marketplace_review_note: string | null;
+  safety_tier: MarketplaceSafetyTier;
+  safety_label: string;
+  install_count: number;
+  manifest: KitManifest;
+  needs: KitNeed[];
+  scan_report: KitScanReport;
+  stdio_commands: KitStdioCommand[];
+  schedule_actions: KitScheduleAction[];
+  revoked_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -289,9 +372,14 @@ export function parseKitSnapshot(raw: string): PublicKitPreview | null {
     if (!parsed || typeof parsed !== "object") return null;
     if (typeof parsed.token !== "string" || !KIT_TOKEN.test(parsed.token)) return null;
     if (typeof parsed.title !== "string" || !parsed.title.trim()) return null;
-    if (parsed.kind !== "agent" && parsed.kind !== "team") return null;
+    if (parsed.kind !== "agent" && parsed.kind !== "team" && parsed.kind !== "skill") return null;
     const manifest = parsed.manifest as Partial<KitManifest> | undefined;
-    if (!manifest || manifest.format !== "loka.kit" || !Array.isArray(manifest.agents) || manifest.agents.length === 0) return null;
+    if (!manifest || manifest.format !== "loka.kit") return null;
+    if (parsed.kind === "skill") {
+      if (!Array.isArray(manifest.skills) || manifest.skills.length === 0) return null;
+    } else if (!Array.isArray(manifest.agents) || manifest.agents.length === 0) {
+      return null;
+    }
     return {
       id: typeof parsed.id === "string" ? parsed.id : "00000000-0000-0000-0000-000000000000",
       token: parsed.token,
@@ -303,8 +391,8 @@ export function parseKitSnapshot(raw: string): PublicKitPreview | null {
       manifest: {
         format: "loka.kit",
         version: typeof manifest.version === "number" ? manifest.version : 1,
-        kind: manifest.kind === "team" ? "team" : parsed.kind,
-        agents: manifest.agents,
+        kind: manifest.kind === "team" || manifest.kind === "skill" || manifest.kind === "agent" ? manifest.kind : parsed.kind,
+        agents: Array.isArray(manifest.agents) ? manifest.agents : [],
         skills: Array.isArray(manifest.skills) ? manifest.skills : [],
         mcp_servers: Array.isArray(manifest.mcp_servers) ? manifest.mcp_servers : [],
         rules: Array.isArray(manifest.rules) ? manifest.rules : [],
@@ -374,9 +462,10 @@ export const kitsApi = {
     return data.kits;
   },
   publish: async (body: {
-    kind: "agent" | "team";
+    kind: KitKind;
     agent_id?: string;
     team_id?: string;
+    skill_id?: string;
     title?: string;
     summary?: string;
     expires_in_days?: number | null;
@@ -441,5 +530,80 @@ export const kitsApi = {
       body: JSON.stringify(options),
     });
     return parseJson<InstallKitResult>(res);
+  },
+};
+
+export interface MarketplaceListParams {
+  q?: string;
+  kind?: "all" | MarketplaceKind;
+  category?: string;
+  source?: "all" | MarketplaceItemSource;
+  sort?: MarketplaceSort;
+}
+
+function marketplaceSearchParams(params: MarketplaceListParams = {}): string {
+  const qs = new URLSearchParams();
+  if (params.q?.trim()) qs.set("q", params.q.trim());
+  if (params.kind && params.kind !== "all") qs.set("kind", params.kind);
+  if (params.category && params.category !== "all") qs.set("category", params.category);
+  if (params.source && params.source !== "all") qs.set("source", params.source);
+  if (params.sort && params.sort !== "featured") qs.set("sort", params.sort);
+  const text = qs.toString();
+  return text ? `?${text}` : "";
+}
+
+export async function loadPublicMarketplace(params: MarketplaceListParams = {}): Promise<MarketplaceItem[]> {
+  const api = process.env.API_URL || "http://localhost:8081";
+  try {
+    const res = await fetch(`${api}/api/world/marketplace${marketplaceSearchParams(params)}`, { cache: "no-store" });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: MarketplaceItem[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
+export const marketplaceApi = {
+  list: async (params: MarketplaceListParams = {}): Promise<MarketplaceItem[]> => {
+    const res = await fetch(`/api/world/marketplace${marketplaceSearchParams(params)}`, { cache: "no-store" });
+    const data = await parseJson<{ items: MarketplaceItem[] }>(res);
+    return data.items;
+  },
+  get: async (id: string): Promise<MarketplaceItemDetail> => {
+    const res = await fetch(`/api/world/marketplace/${encodeURIComponent(id)}`, { cache: "no-store" });
+    return parseJson<MarketplaceItemDetail>(res);
+  },
+  submit: async (
+    kitId: string,
+    body: { category: string; tags: string[]; author_display_name?: string | null },
+  ): Promise<PublishedKit> => {
+    const res = await fetch(`/api/world/kits/${kitId}/marketplace/submit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return parseJson<PublishedKit>(res);
+  },
+  withdraw: async (kitId: string): Promise<PublishedKit> => {
+    const res = await fetch(`/api/world/kits/${kitId}/marketplace/withdraw`, { method: "POST" });
+    return parseJson<PublishedKit>(res);
+  },
+  adminSubmissions: async (): Promise<AdminMarketplaceSubmission[]> => {
+    const res = await fetch("/api/world/admin/marketplace/submissions", { cache: "no-store" });
+    const data = await parseJson<{ submissions: AdminMarketplaceSubmission[] }>(res);
+    return data.submissions;
+  },
+  adminDecide: async (
+    kitId: string,
+    decision: MarketplaceDecision,
+    note?: string,
+  ): Promise<AdminMarketplaceSubmission> => {
+    const res = await fetch(`/api/world/admin/marketplace/submissions/${kitId}/decision`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ decision, note: note?.trim() || undefined }),
+    });
+    return parseJson<AdminMarketplaceSubmission>(res);
   },
 };

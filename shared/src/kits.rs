@@ -301,6 +301,7 @@ pub fn extract_token(input: &str) -> Option<String> {
 pub enum KitKind {
     Agent,
     Team,
+    Skill,
 }
 
 impl KitKind {
@@ -308,6 +309,7 @@ impl KitKind {
         match self {
             KitKind::Agent => "agent",
             KitKind::Team => "team",
+            KitKind::Skill => "skill",
         }
     }
 
@@ -315,7 +317,8 @@ impl KitKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "agent" => Ok(KitKind::Agent),
             "team" => Ok(KitKind::Team),
-            other => bail!("unknown kit kind {other}; use agent or team"),
+            "skill" => Ok(KitKind::Skill),
+            other => bail!("unknown kit kind {other}; use agent, team or skill"),
         }
     }
 }
@@ -532,6 +535,8 @@ pub struct PublishedKit {
     pub kind: String,
     pub source_agent_id: Option<Uuid>,
     pub source_team_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_skill_id: Option<Uuid>,
     pub title: String,
     pub summary: String,
     pub version: i32,
@@ -541,6 +546,21 @@ pub struct PublishedKit {
     pub revoked_at: Option<DateTime<Utc>>,
     pub expires_at: Option<DateTime<Utc>>,
     pub install_count: i32,
+    pub marketplace_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_category: Option<String>,
+    #[serde(default)]
+    pub marketplace_tags: Vec<String>,
+    #[serde(default)]
+    pub marketplace_featured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_submitted_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_reviewed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace_review_note: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -676,8 +696,16 @@ fn default_watch_notify_mode() -> String {
     "every_match".to_string()
 }
 
-fn clean_text(raw: &str, max_chars: usize) -> String {
+pub(crate) fn clean_text(raw: &str, max_chars: usize) -> String {
     raw.trim().chars().take(max_chars).collect()
+}
+
+pub fn safe_author_display_name(raw: Option<&str>) -> Option<String> {
+    let cleaned = raw.map(|s| clean_text(s, 80))?;
+    if cleaned.is_empty() || cleaned.contains('@') {
+        return None;
+    }
+    Some(cleaned)
 }
 
 fn is_secret_placeholder(text: &str) -> bool {
@@ -1362,31 +1390,40 @@ impl KitManifest {
 }
 
 #[derive(Debug, FromRow)]
-struct KitRow {
-    id: Uuid,
-    owner_user_id: Uuid,
-    org_id: Uuid,
-    token: String,
-    kind: String,
-    source_agent_id: Option<Uuid>,
-    source_team_id: Option<Uuid>,
-    title: String,
-    summary: String,
-    version: i32,
-    manifest: Value,
-    needs: Value,
-    scan_report: Value,
-    revoked_at: Option<DateTime<Utc>>,
-    expires_at: Option<DateTime<Utc>>,
-    install_count: i32,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    registry_url: Option<String>,
-    registry_key: Option<String>,
+pub(crate) struct KitRow {
+    pub(crate) id: Uuid,
+    pub(crate) owner_user_id: Uuid,
+    pub(crate) org_id: Uuid,
+    pub(crate) token: String,
+    pub(crate) kind: String,
+    pub(crate) source_agent_id: Option<Uuid>,
+    pub(crate) source_team_id: Option<Uuid>,
+    pub(crate) source_skill_id: Option<Uuid>,
+    pub(crate) title: String,
+    pub(crate) summary: String,
+    pub(crate) version: i32,
+    pub(crate) manifest: Value,
+    pub(crate) needs: Value,
+    pub(crate) scan_report: Value,
+    pub(crate) revoked_at: Option<DateTime<Utc>>,
+    pub(crate) expires_at: Option<DateTime<Utc>>,
+    pub(crate) install_count: i32,
+    pub(crate) marketplace_status: String,
+    pub(crate) marketplace_category: Option<String>,
+    pub(crate) marketplace_tags: Vec<String>,
+    pub(crate) marketplace_featured: bool,
+    pub(crate) author_display_name: Option<String>,
+    pub(crate) marketplace_submitted_at: Option<DateTime<Utc>>,
+    pub(crate) marketplace_reviewed_at: Option<DateTime<Utc>>,
+    pub(crate) marketplace_review_note: Option<String>,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) registry_url: Option<String>,
+    pub(crate) registry_key: Option<String>,
 }
 
 impl KitRow {
-    fn into_published(self) -> PublishedKit {
+    pub(crate) fn into_published(self) -> PublishedKit {
         let needs: Vec<KitNeed> = serde_json::from_value(self.needs).unwrap_or_default();
         let scan_report: ScanReport = serde_json::from_value(self.scan_report).unwrap_or_default();
         let url = self.registry_url.clone().unwrap_or_else(|| share_url(&self.token));
@@ -1399,6 +1436,7 @@ impl KitRow {
             kind: self.kind,
             source_agent_id: self.source_agent_id,
             source_team_id: self.source_team_id,
+            source_skill_id: self.source_skill_id,
             title: self.title,
             summary: self.summary,
             version: self.version,
@@ -1408,6 +1446,14 @@ impl KitRow {
             revoked_at: self.revoked_at,
             expires_at: self.expires_at,
             install_count: self.install_count,
+            marketplace_status: self.marketplace_status,
+            marketplace_category: self.marketplace_category,
+            marketplace_tags: self.marketplace_tags,
+            marketplace_featured: self.marketplace_featured,
+            author_display_name: self.author_display_name,
+            marketplace_submitted_at: self.marketplace_submitted_at,
+            marketplace_reviewed_at: self.marketplace_reviewed_at,
+            marketplace_review_note: self.marketplace_review_note,
             created_at: self.created_at,
             updated_at: self.updated_at,
             share_error: None,
@@ -1521,8 +1567,17 @@ struct SourceAgentRow {
     org_id: Option<Uuid>,
 }
 
-const KIT_SELECT: &str = "SELECT id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id,
-    title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key
+pub(crate) const KIT_COLUMNS: &str = "id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, source_skill_id,
+    title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count,
+    marketplace_status, marketplace_category, marketplace_tags, marketplace_featured, author_display_name,
+    marketplace_submitted_at, marketplace_reviewed_at, marketplace_review_note,
+    created_at, updated_at, registry_url, registry_key";
+
+pub(crate) const KIT_SELECT: &str = "SELECT id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, source_skill_id,
+    title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count,
+    marketplace_status, marketplace_category, marketplace_tags, marketplace_featured, author_display_name,
+    marketplace_submitted_at, marketplace_reviewed_at, marketplace_review_note,
+    created_at, updated_at, registry_url, registry_key
   FROM world_kits";
 
 impl WorldStore {
@@ -1533,7 +1588,54 @@ impl WorldStore {
         kind: KitKind,
         source_id: Uuid,
     ) -> std::result::Result<(String, String, KitManifest, Vec<(String, Value)>), KitError> {
+        if kind == KitKind::Skill {
+            let found = sqlx::query_as::<_, ProjectedSkillRow>(
+                "SELECT id, name, description, body, source_url
+                 FROM world_skills
+                 WHERE id = $1 AND org_id = $2",
+            )
+            .bind(source_id)
+            .bind(org)
+            .fetch_optional(self.pool())
+            .await?;
+            let Some(skill) = found else {
+                return Err(KitError::NotFound);
+            };
+            let is_agent_notes: bool = sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM agent_profiles
+                    WHERE org_id = $1 AND lower(slug || '-notes') = lower($2)
+                 )",
+            )
+            .bind(org)
+            .bind(&skill.name)
+            .fetch_one(self.pool())
+            .await?;
+            if is_agent_notes {
+                return Err(KitError::Forbidden("Private agent notes cannot be published as a skill setup.".into()));
+            }
+            let manifest = KitManifest {
+                format: KIT_FORMAT.to_string(),
+                version: KIT_VERSION,
+                kind: KitKind::Skill,
+                agents: Vec::new(),
+                skills: vec![KitSkill {
+                    id: skill.id,
+                    name: skill.name.clone(),
+                    description: skill.description.clone(),
+                    body: skill.body,
+                    source_url: skill.source_url,
+                }],
+                mcp_servers: Vec::new(),
+                rules: Vec::new(),
+                schedules: Vec::new(),
+                watches: Vec::new(),
+                team: None,
+            };
+            return Ok((skill.name, skill.description, manifest, Vec::new()));
+        }
         let (default_title, default_summary, agent_ids, team): (String, String, Vec<Uuid>, Option<KitTeam>) = match kind {
+            KitKind::Skill => unreachable!(),
             KitKind::Agent => {
                 let found = sqlx::query_as::<_, SourceAgentRow>(
                     "SELECT id, name, expertise, owner_user_id, org_id FROM agent_profiles WHERE id = $1 AND archived_at IS NULL",
@@ -1850,27 +1952,36 @@ impl WorldStore {
             .filter(|days| *days > 0)
             .map(|days| Utc::now() + Duration::days(days.min(MAX_EXPIRES_DAYS)));
         let token = new_token();
-        let (source_agent_id, source_team_id) = match req.kind {
-            KitKind::Agent => (Some(req.source_id), None),
-            KitKind::Team => (None, Some(req.source_id)),
+        let (source_agent_id, source_team_id, source_skill_id) = match req.kind {
+            KitKind::Agent => (Some(req.source_id), None, None),
+            KitKind::Team => (None, Some(req.source_id), None),
+            KitKind::Skill => (None, None, Some(req.source_id)),
         };
-        let row = sqlx::query_as::<_, KitRow>(
-            "INSERT INTO world_kits (owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12)
-             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key",
-        )
+        let raw_author: Option<String> = sqlx::query_scalar("SELECT NULLIF(btrim(name), '') FROM users WHERE id = $1")
+            .bind(owner)
+            .fetch_optional(self.pool())
+            .await?
+            .flatten();
+        let author_display_name = safe_author_display_name(raw_author.as_deref());
+        let row = sqlx::query_as::<_, KitRow>(&format!(
+            "INSERT INTO world_kits (owner_user_id, org_id, token, kind, source_agent_id, source_team_id, source_skill_id, title, summary, version, manifest, needs, scan_report, expires_at, author_display_name)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11, $12, $13, $14)
+             RETURNING {KIT_COLUMNS}"
+        ))
         .bind(owner)
         .bind(org)
         .bind(&token)
         .bind(req.kind.as_str())
         .bind(source_agent_id)
         .bind(source_team_id)
+        .bind(source_skill_id)
         .bind(&title)
         .bind(&summary)
         .bind(serde_json::to_value(&manifest).map_err(|e| anyhow!(e))?)
         .bind(serde_json::to_value(&needs).map_err(|e| anyhow!(e))?)
         .bind(serde_json::to_value(&report).map_err(|e| anyhow!(e))?)
         .bind(expires_at)
+        .bind(&author_display_name)
         .fetch_one(self.pool())
         .await?;
         Ok(self.share_on_registry(row).await)
@@ -1901,8 +2012,9 @@ impl WorldStore {
         let source_id = match kind {
             KitKind::Agent => existing.source_agent_id,
             KitKind::Team => existing.source_team_id,
+            KitKind::Skill => existing.source_skill_id,
         }
-        .ok_or_else(|| KitError::Invalid("The original agent or team for this kit no longer exists.".into()))?;
+        .ok_or_else(|| KitError::Invalid("The original agent, team or skill for this kit no longer exists.".into()))?;
         let (_, _, manifest, raw_mcp) = self.project_kit(owner, org, kind, source_id).await?;
         let next_title = title
             .as_deref()
@@ -1923,12 +2035,28 @@ impl WorldStore {
             Some(_) => None,
             None => existing.expires_at,
         };
-        let row = sqlx::query_as::<_, KitRow>(
+        let next_status = if existing.marketplace_status == "approved" {
+            "pending_review"
+        } else {
+            existing.marketplace_status.as_str()
+        };
+        let next_submitted_at = if existing.marketplace_status == "approved" {
+            Some(Utc::now())
+        } else {
+            existing.marketplace_submitted_at
+        };
+        let next_featured = if existing.marketplace_status == "approved" {
+            false
+        } else {
+            existing.marketplace_featured
+        };
+        let row = sqlx::query_as::<_, KitRow>(&format!(
             "UPDATE world_kits
-             SET title = $2, summary = $3, version = version + 1, manifest = $4, needs = $5, scan_report = $6, expires_at = $7, updated_at = NOW()
+             SET title = $2, summary = $3, version = version + 1, manifest = $4, needs = $5, scan_report = $6, expires_at = $7,
+                 marketplace_status = $8, marketplace_submitted_at = $9, marketplace_featured = $10, updated_at = NOW()
              WHERE id = $1
-             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key",
-        )
+             RETURNING {KIT_COLUMNS}"
+        ))
         .bind(kit_id)
         .bind(&next_title)
         .bind(&next_summary)
@@ -1936,6 +2064,9 @@ impl WorldStore {
         .bind(serde_json::to_value(&needs).map_err(|e| anyhow!(e))?)
         .bind(serde_json::to_value(&report).map_err(|e| anyhow!(e))?)
         .bind(next_expires)
+        .bind(next_status)
+        .bind(next_submitted_at)
+        .bind(next_featured)
         .fetch_one(self.pool())
         .await?;
         Ok(self.share_on_registry(row).await)
@@ -1986,12 +2117,12 @@ impl WorldStore {
         if !admin && row.owner_user_id != user {
             return Err(KitError::Forbidden("You can only revoke your own kits.".into()));
         }
-        let updated = sqlx::query_as::<_, KitRow>(
+        let updated = sqlx::query_as::<_, KitRow>(&format!(
             "UPDATE world_kits
-             SET revoked_at = COALESCE(revoked_at, NOW()), updated_at = NOW()
+             SET revoked_at = COALESCE(revoked_at, NOW()), marketplace_featured = FALSE, updated_at = NOW()
              WHERE id = $1
-             RETURNING id, owner_user_id, org_id, token, kind, source_agent_id, source_team_id, title, summary, version, manifest, needs, scan_report, revoked_at, expires_at, install_count, created_at, updated_at, registry_url, registry_key",
-        )
+             RETURNING {KIT_COLUMNS}"
+        ))
         .bind(kit_id)
         .fetch_one(self.pool())
         .await?;
@@ -2011,7 +2142,7 @@ impl WorldStore {
         }
         let row = sqlx::query_as::<_, PublicKitRow>(
             "SELECT k.id, k.token, k.kind, k.title, k.summary, k.version,
-                    NULLIF(btrim(u.name), '') AS author,
+                    COALESCE(NULLIF(btrim(k.author_display_name), ''), NULLIF(btrim(u.name), '')) AS author,
                     k.manifest, k.needs, k.install_count, k.created_at, k.updated_at
              FROM world_kits k
              JOIN users u ON u.id = k.owner_user_id
@@ -2047,7 +2178,7 @@ impl WorldStore {
             title: row.title,
             summary: row.summary,
             version: row.version,
-            author: row.author,
+            author: safe_author_display_name(row.author.as_deref()),
             manifest,
             needs,
             stdio_commands,
@@ -2187,7 +2318,7 @@ pub fn normalize_external_preview(
     if preview.manifest.version < 1 || preview.manifest.version > KIT_VERSION {
         return Err(KitError::Invalid("This setup was made by a newer Loka. Update Loka first.".into()));
     }
-    KitKind::parse(&preview.kind).map_err(|e| KitError::Invalid(e.to_string()))?;
+    let kind = KitKind::parse(&preview.kind).map_err(|e| KitError::Invalid(e.to_string()))?;
     if !valid_token(&preview.token) {
         return Err(KitError::Invalid("This setup has an invalid token.".into()));
     }
@@ -2196,7 +2327,11 @@ pub fn normalize_external_preview(
             return Err(KitError::Invalid("The remote setup token did not match the link.".into()));
         }
     }
-    if preview.manifest.agents.is_empty() {
+    if kind == KitKind::Skill {
+        if preview.manifest.skills.is_empty() {
+            return Err(KitError::Invalid("This setup does not include any skills.".into()));
+        }
+    } else if preview.manifest.agents.is_empty() {
         return Err(KitError::Invalid("This setup does not include any agents.".into()));
     }
     preview.title = clean_text(&preview.title, MAX_TITLE_CHARS);
@@ -2341,7 +2476,11 @@ fn check_upload(upload: KitUpload) -> std::result::Result<CheckedUpload, KitErro
         return Err(KitError::Invalid("This setup was made by a newer Loka.".into()));
     }
     let kind = KitKind::parse(&upload.kind).map_err(|e| KitError::Invalid(e.to_string()))?;
-    if upload.manifest.agents.is_empty() {
+    if kind == KitKind::Skill {
+        if upload.manifest.skills.is_empty() {
+            return Err(KitError::Invalid("This setup does not include any skills.".into()));
+        }
+    } else if upload.manifest.agents.is_empty() {
         return Err(KitError::Invalid("This setup does not include any agents.".into()));
     }
     let title = clean_text(&upload.title, MAX_TITLE_CHARS);
@@ -2418,11 +2557,15 @@ impl WorldStore {
     }
 
     async fn kit_upload_for(&self, row: &KitRow) -> Result<KitUpload> {
-        let author: Option<String> = sqlx::query_scalar("SELECT NULLIF(btrim(name), '') FROM users WHERE id = $1")
-            .bind(row.owner_user_id)
-            .fetch_optional(self.pool())
-            .await?
-            .flatten();
+        let raw_author: Option<String> = match row.author_display_name.clone() {
+            Some(name) if !name.trim().is_empty() => Some(name),
+            _ => sqlx::query_scalar("SELECT NULLIF(btrim(name), '') FROM users WHERE id = $1")
+                .bind(row.owner_user_id)
+                .fetch_optional(self.pool())
+                .await?
+                .flatten(),
+        };
+        let author = safe_author_display_name(raw_author.as_deref());
         Ok(KitUpload {
             kind: row.kind.clone(),
             title: row.title.clone(),

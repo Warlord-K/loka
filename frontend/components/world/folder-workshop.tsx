@@ -10,7 +10,7 @@ import { BAR_SEARCH, BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, BTN_SECONDARY_SM, FO
 import { FilterField } from "./filter-field";
 import Glide from "./glide";
 import { AgentFace } from "./channel-ui";
-import { WSelect } from "./controls";
+import { WSelect, TextArea } from "./controls";
 import { requestWorkshop, workbenchSupport } from "./workbench/bridge";
 import { Shimmer } from "./work-ui";
 import { EmptyStage, EmptyState, ListEmpty, Loaded, SidebarEdgeToggle, WindowHeader } from "./settings-shell";
@@ -469,7 +469,9 @@ export function FolderWorkshop({
           {agent && folders.length > 0 && (
             <section>
               <StepTitle step={3} title="First message" description="Optional. You can also start empty." />
-              <textarea
+              <TextArea
+                minRows={3}
+                maxRows={20}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
@@ -478,9 +480,8 @@ export function FolderWorkshop({
                     void start();
                   }
                 }}
-                rows={3}
                 placeholder={`Ask ${agent.name} something about this folder, or say what to change`}
-                className={cn(INPUT, "block w-full resize-y py-2")}
+                className={cn(INPUT, "block w-full py-2")}
               />
               <p className="mt-2 flex items-center gap-1.5 text-w-xs text-w-muted">
                 <Info size={13} weight="bold" className="shrink-0" />

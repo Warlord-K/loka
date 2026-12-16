@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -310,6 +310,7 @@ pub struct Hub {
     next: AtomicU64,
     idle: Duration,
     neutral_dir: PathBuf,
+    reap_wake: Notify,
 }
 
 static HUB: OnceLock<&'static Hub> = OnceLock::new();
@@ -366,6 +367,7 @@ pub async fn start(socket: PathBuf) -> Result<&'static Hub> {
         next: AtomicU64::new(1),
         idle: Duration::from_secs(idle),
         neutral_dir: std::env::temp_dir(),
+        reap_wake: Notify::new(),
     }));
     if HUB.set(hub).is_err() {
         return Ok(get().expect("hub set"));
@@ -390,6 +392,12 @@ pub async fn start(socket: PathBuf) -> Result<&'static Hub> {
     tokio::spawn(proxy::serve(hub, tcp));
     tokio::spawn(async move {
         loop {
+            let notified = hub.reap_wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !hub.has_instances().await {
+                notified.await;
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
             hub.reap().await;
         }
@@ -616,6 +624,10 @@ impl Hub {
         }
     }
 
+    async fn has_instances(&self) -> bool {
+        !self.state.lock().await.instances.is_empty()
+    }
+
     async fn reap(&self) {
         let mut state = self.state.lock().await;
         let now = Instant::now();
@@ -716,6 +728,7 @@ impl Hub {
         let instance = spawn(key.clone(), spec, &dir, uid).await?;
         instance.regs.lock().unwrap().insert(reg_id);
         state.instances.insert(key, instance.clone());
+        self.reap_wake.notify_one();
         Ok(Some(instance))
     }
 

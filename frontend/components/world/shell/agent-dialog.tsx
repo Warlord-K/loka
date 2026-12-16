@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, CaretDown, ChatCircleDots, ClockCounterClockwise, Ear, GearSix, GitFork, Info, Lightning, Pause, Play, Scroll, Star, TerminalWindow, Waveform } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { createAgentMessageCache, latestMessageCreatedAt, mergeMessageDelta, type AgentProgressStore } from "@/lib/agent-chat";
+import { sameDay } from "@/lib/date-format";
 import { conversationIsForeground, conversationIsForegroundNow, type ConversationForeground, type ConversationSurface, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { settleCompletedRunsByIds, stableMessageKey, useLiveChatDraftRunId, wasRunStreamed } from "@/lib/live-stream";
 import { runtimeName } from "@/lib/model-names";
@@ -62,7 +63,7 @@ import { useLiveQuests, useSetLiveQuests } from "../live-quests";
 import { SettledThinkingDisclosure, useChatThinkingPref } from "../live-thinking";
 import { LocalPathContext } from "../local-path";
 import { HIGHLIGHT, LinkButton, plainExcerpt, requestJump, useMessageJump } from "../message-links";
-import { MESSAGE_BODY_INDENT, MSG_IN, MSG_OUT, MSG_SEND, MessageAuthor, MessageRow, MessageToolbar, useFreshMessages, type MessageActions } from "../message-row";
+import { MESSAGE_BODY_INDENT, MSG_IN, MSG_OUT, MSG_SEND, MessageAuthor, MessageRow, MessageToolbar, SETTLED_ROW, useFreshMessages, type MessageActions } from "../message-row";
 import { EASE_SMOOTH } from "../motion";
 import { OutcomeOfferCard, RuleOfferCard } from "../offer-cards";
 import { EquipCard } from "../omp-models";
@@ -1819,6 +1820,10 @@ export const AgentDialog = memo(function AgentDialog({
                   !m.meta?.partial &&
                   liveDraftRunId !== m.run_id &&
                   !["quest", "shell", "reset", "voice", "phone", "equip"].includes(m.meta?.kind ?? "");
+                const isRelay = (x: (typeof visible)[number] | undefined) =>
+                  Boolean(x) &&
+                  !["quest", "shell", "reset"].includes(x!.meta?.kind ?? "") &&
+                  (x!.agent_id !== agent.id || (x!.author_kind === "agent" && !!x!.author_agent_id && x!.author_agent_id !== agent.id && x!.meta?.kind !== "ask"));
                 const latestThoughtRunId = liveDraftRunId ? null : visible.findLast(hasSettledThought)?.run_id;
                 const rows = visible.map((m, i) => {
                   const stableKey = stableMessageKey(m, seenRuns);
@@ -1886,12 +1891,16 @@ export const AgentDialog = memo(function AgentDialog({
                     );
                   }
                   const sent = m.agent_id !== agent.id;
-                  if (sent || (m.author_kind === "agent" && m.author_agent_id && m.author_agent_id !== agent.id && m.meta?.kind !== "ask")) {
+                  if (isRelay(m)) {
                     const otherId = sent ? m.agent_id : m.author_agent_id;
+                    const prevRow = visible[i - 1];
+                    const nextRow = visible[i + 1];
+                    const joinsPrev = isRelay(prevRow) && sameDay(prevRow.created_at, m.created_at);
+                    const joinsNext = isRelay(nextRow) && sameDay(m.created_at, nextRow.created_at);
                     return (
                       <Fragment key={m.id}>
                         {divider}
-                        <div className={cn("my-1", MESSAGE_BODY_INDENT, fresh(m.id) && MSG_IN)}>
+                        <div className={cn(joinsPrev ? "mt-0" : "mt-1.5", joinsNext ? "mb-0" : "mb-1", MESSAGE_BODY_INDENT, fresh(m.id) && MSG_IN)}>
                           <AgentRelay
                             direction={sent ? "to" : "from"}
                             other={agents.find((a) => a.id === otherId) ?? null}
@@ -1932,8 +1941,8 @@ export const AgentDialog = memo(function AgentDialog({
                           data-message-id={m.id}
                           className={cn(
                             "group relative flex select-text flex-col items-end text-w-base leading-relaxed",
-                            settledUser && "[content-visibility:auto] [contain-intrinsic-size:auto_4.5rem]",
-                            first ? "mt-3" : "mt-1",
+                            settledUser && cn(SETTLED_ROW, "[contain-intrinsic-size:auto_4.5rem]"),
+                            first ? "mt-3.5" : "mt-1",
                             isFresh && MSG_OUT,
                             isHighlighted && HIGHLIGHT,
                           )}

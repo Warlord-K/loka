@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -33,6 +33,9 @@ struct NativeState {
     slack: Mutex<SlackWatcher>,
     slack_status: Mutex<SlackView>,
     slack_settled: tokio::sync::watch::Sender<bool>,
+    awake: Arc<Mutex<AwakeLease>>,
+    window_occluded: std::sync::atomic::AtomicBool,
+    occlusion_observer: Mutex<Option<OcclusionObserver>>,
 }
 
 #[derive(Default)]
@@ -122,19 +125,149 @@ struct RunnerView {
 static WEB_ORIGIN: OnceLock<String> = OnceLock::new();
 const APP_SESSION_HEADER: &str = "x-loka-app-session";
 
-fn keep_awake() {
-    if !cfg!(target_os = "macos") {
-        return;
+const AWAKE_RELEASE_GRACE: Duration = Duration::from_secs(15);
+const AWAKE_POLL_ACTIVE: Duration = Duration::from_secs(5);
+const AWAKE_POLL_IDLE: Duration = Duration::from_secs(10);
+
+trait AwakeHandle: Send {
+    fn is_alive(&mut self) -> bool;
+    fn stop(&mut self);
+}
+
+struct CaffeinateChild(Child);
+
+impl AwakeHandle for CaffeinateChild {
+    fn is_alive(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
     }
-    let spawned = Command::new("/usr/bin/caffeinate")
+
+    fn stop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for CaffeinateChild {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn spawn_caffeinate() -> Option<Box<dyn AwakeHandle>> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    match Command::new("/usr/bin/caffeinate")
         .args(["-i", "-w", &std::process::id().to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
-    if let Err(e) = spawned {
-        eprintln!("caffeinate failed to start: {e}");
+        .spawn()
+    {
+        Ok(child) => Some(Box::new(CaffeinateChild(child))),
+        Err(e) => {
+            eprintln!("caffeinate failed to start: {e}");
+            None
+        }
     }
+}
+
+struct AwakeLease {
+    child: Option<Box<dyn AwakeHandle>>,
+    idle_since: Option<Instant>,
+    grace: Duration,
+    spawn: Box<dyn Fn() -> Option<Box<dyn AwakeHandle>> + Send>,
+}
+
+impl AwakeLease {
+    fn new() -> Self {
+        Self {
+            child: None,
+            idle_since: None,
+            grace: AWAKE_RELEASE_GRACE,
+            spawn: Box::new(spawn_caffeinate),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_spawner(
+        grace: Duration,
+        spawn: impl Fn() -> Option<Box<dyn AwakeHandle>> + Send + 'static,
+    ) -> Self {
+        Self {
+            child: None,
+            idle_since: None,
+            grace,
+            spawn: Box::new(spawn),
+        }
+    }
+
+    #[cfg(test)]
+    fn is_held(&self) -> bool {
+        self.child.is_some()
+    }
+
+    fn sync(&mut self, active_leases: u32, now: Instant) -> Duration {
+        if active_leases > 0 {
+            self.idle_since = None;
+            let alive = self.child.as_mut().is_some_and(|child| child.is_alive());
+            if !alive {
+                self.child = (self.spawn)();
+            }
+            return AWAKE_POLL_ACTIVE;
+        }
+        if let Some(child) = self.child.as_mut() {
+            if !child.is_alive() {
+                self.child = None;
+                self.idle_since = None;
+                return AWAKE_POLL_IDLE;
+            }
+            let since = *self.idle_since.get_or_insert(now);
+            let elapsed = now.saturating_duration_since(since);
+            if elapsed >= self.grace {
+                child.stop();
+                self.child = None;
+                self.idle_since = None;
+                return AWAKE_POLL_IDLE;
+            }
+            return (self.grace - elapsed).min(AWAKE_POLL_ACTIVE);
+        }
+        self.idle_since = None;
+        AWAKE_POLL_IDLE
+    }
+
+    fn release(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            child.stop();
+        }
+        self.idle_since = None;
+    }
+}
+
+impl Drop for AwakeLease {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn start_awake_monitor(app: &AppHandle) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let busy = runner_busy(&app);
+            let wait = {
+                let state = app.state::<NativeState>();
+                let Ok(mut lease) = state.awake.lock() else {
+                    break;
+                };
+                lease.sync(busy, Instant::now())
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
 }
 
 pub fn run() {
@@ -242,13 +375,16 @@ pub fn run() {
                 slack: Mutex::new(SlackWatcher::default()),
                 slack_status: Mutex::new(SlackView::default()),
                 slack_settled: tokio::sync::watch::channel(true).0,
+                awake: Arc::new(Mutex::new(AwakeLease::new())),
+                window_occluded: std::sync::atomic::AtomicBool::new(false),
+                occlusion_observer: Mutex::new(None),
             });
             app.manage(Arc::new(stack));
             app.manage(components);
             app.manage(Arc::new(crate::workbench::Workbench::new()));
             app.manage(crate::updates::Updates::default());
             app.manage(crate::upgrade::Upgrade::default());
-            keep_awake();
+            start_awake_monitor(app.handle());
             build_window(app)?;
             build_menu(app)?;
             register_deep_links(app);
@@ -328,9 +464,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    WindowEvent::Destroyed => {
+                        remove_occlusion_observer(window.app_handle());
+                    }
+                    _ => {}
                 }
             }
         })
@@ -446,8 +588,13 @@ fn build_window(app: &mut tauri::App) -> tauri::Result<()> {
         .center()
         .disable_drag_drop_handler()
         .initialization_script(
-            "document.documentElement.dataset.lokaDesktop = '1'; document.addEventListener('keydown', function (event) { if (event.key === 'Escape') event.preventDefault(); });",
+            "document.documentElement.dataset.lokaDesktop = '1'; window.__lokaWindowOccluded = false; document.addEventListener('keydown', function (event) { if (event.key === 'Escape') event.preventDefault(); });",
         )
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                sync_window_occlusion(webview.app_handle());
+            }
+        })
         .on_navigation(|url| match frame_navigation(url) {
             FrameNavigation::Allow => true,
             FrameNavigation::Drop => false,
@@ -476,7 +623,122 @@ fn build_window(app: &mut tauri::App) -> tauri::Result<()> {
     let sky = if dark { tauri::window::Color(22, 16, 24, 255) } else { tauri::window::Color(238, 246, 253, 255) };
     let _ = window.set_background_color(Some(sky));
     window.show()?;
+    install_occlusion_observer(app.handle(), &window);
     Ok(())
+}
+
+const WINDOW_OCCLUSION_EVENT: &str = "loka:window-occlusion";
+
+fn window_occlusion_script(occluded: bool) -> String {
+    format!(
+        "window.__lokaWindowOccluded = {occluded}; window.dispatchEvent(new CustomEvent('{WINDOW_OCCLUSION_EVENT}', {{ detail: {{ occluded: {occluded} }} }}));"
+    )
+}
+
+fn dispatch_window_occlusion(app: &AppHandle, occluded: bool) {
+    if let Some(webview) = app.get_webview("main") {
+        let _ = webview.eval(window_occlusion_script(occluded));
+    }
+}
+
+fn update_window_occlusion(app: &AppHandle, occluded: bool) {
+    let state = app.state::<NativeState>();
+    let previous = state.window_occluded.swap(occluded, std::sync::atomic::Ordering::AcqRel);
+    if previous != occluded {
+        dispatch_window_occlusion(app, occluded);
+    }
+}
+
+fn sync_window_occlusion(app: &AppHandle) {
+    let occluded = app.state::<NativeState>().window_occluded.load(std::sync::atomic::Ordering::Acquire);
+    dispatch_window_occlusion(app, occluded);
+}
+
+#[cfg(target_os = "macos")]
+struct OcclusionObserver {
+    raw: *mut objc2::runtime::AnyObject,
+}
+
+#[cfg(target_os = "macos")]
+unsafe impl Send for OcclusionObserver {}
+
+#[cfg(target_os = "macos")]
+impl Drop for OcclusionObserver {
+    fn drop(&mut self) {
+        if self.raw.is_null() {
+            return;
+        }
+        unsafe {
+            let observer = objc2::rc::Retained::from_raw(self.raw);
+            self.raw = std::ptr::null_mut();
+            if let Some(observer) = observer {
+                let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+                center.removeObserver(&observer);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+struct OcclusionObserver;
+
+#[cfg(target_os = "macos")]
+fn install_occlusion_observer(app: &AppHandle, window: &WebviewWindow) {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSWindow, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState};
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+    use std::ptr::NonNull;
+
+    let Ok(ns_window_ptr) = window.ns_window() else {
+        return;
+    };
+    let Some(ns_window_non_null) = NonNull::new(ns_window_ptr.cast::<NSWindow>()) else {
+        return;
+    };
+    let ns_window = unsafe { ns_window_non_null.as_ref() };
+    let initial_occluded = !ns_window.occlusionState().contains(NSWindowOcclusionState::Visible);
+    app.state::<NativeState>().window_occluded.store(initial_occluded, std::sync::atomic::Ordering::Release);
+    dispatch_window_occlusion(app, initial_occluded);
+
+    let app_handle = app.clone();
+    let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+        let notification = unsafe { notification.as_ref() };
+        let Some(object) = notification.object() else {
+            return;
+        };
+        let Ok(win) = object.downcast::<NSWindow>() else {
+            return;
+        };
+        let occluded = !win.occlusionState().contains(NSWindowOcclusionState::Visible);
+        update_window_occlusion(&app_handle, occluded);
+    });
+
+    let center = NSNotificationCenter::defaultCenter();
+    let queue = NSOperationQueue::mainQueue();
+    let object: &AnyObject = ns_window;
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWindowDidChangeOcclusionStateNotification),
+            Some(object),
+            Some(&queue),
+            &block,
+        )
+    };
+    let raw = Retained::into_raw(observer).cast::<AnyObject>();
+    if let Ok(mut slot) = app.state::<NativeState>().occlusion_observer.lock() {
+        *slot = Some(OcclusionObserver { raw });
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_occlusion_observer(_app: &AppHandle, _window: &WebviewWindow) {}
+
+fn remove_occlusion_observer(app: &AppHandle) {
+    if let Ok(mut slot) = app.state::<NativeState>().occlusion_observer.lock() {
+        *slot = None;
+    }
 }
 
 fn build_menu(app: &tauri::App) -> tauri::Result<()> {
@@ -1823,7 +2085,6 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn test_state() -> NativeState {
         NativeState {
@@ -1837,6 +2098,9 @@ mod tests {
             slack: Mutex::new(SlackWatcher::default()),
             slack_status: Mutex::new(SlackView::default()),
             slack_settled: tokio::sync::watch::channel(true).0,
+            awake: Arc::new(Mutex::new(AwakeLease::new())),
+            window_occluded: std::sync::atomic::AtomicBool::new(false),
+            occlusion_observer: Mutex::new(None),
         }
     }
 
@@ -2147,5 +2411,91 @@ mod tests {
         assert!(kit_deep_link(&Url::parse(&format!(
             "loka://kit/{token}?url=https%3A%2F%2Floka.ygpt.dev%2Fkit%2Fzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
         )).unwrap()).is_none());
+    }
+
+    #[test]
+    fn awake_lease_holds_caffeinate_only_for_active_leases_plus_grace() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct FakeHandle {
+            alive: Arc<AtomicBool>,
+            stops: Arc<AtomicUsize>,
+        }
+
+        impl AwakeHandle for FakeHandle {
+            fn is_alive(&mut self) -> bool {
+                self.alive.load(Ordering::Acquire)
+            }
+            fn stop(&mut self) {
+                if self.alive.swap(false, Ordering::AcqRel) {
+                    self.stops.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        }
+
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
+        let latest_alive: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
+        let mut lease = AwakeLease::with_spawner(Duration::from_secs(15), {
+            let spawns = spawns.clone();
+            let stops = stops.clone();
+            let latest_alive = latest_alive.clone();
+            move || {
+                spawns.fetch_add(1, Ordering::AcqRel);
+                let alive = Arc::new(AtomicBool::new(true));
+                *latest_alive.lock().unwrap() = Some(alive.clone());
+                Some(Box::new(FakeHandle { alive, stops: stops.clone() }))
+            }
+        });
+
+        let t0 = Instant::now();
+        assert_eq!(lease.sync(0, t0), AWAKE_POLL_IDLE);
+        assert!(!lease.is_held());
+        assert_eq!(spawns.load(Ordering::Acquire), 0);
+
+        assert_eq!(lease.sync(1, t0 + Duration::from_secs(1)), AWAKE_POLL_ACTIVE);
+        assert!(lease.is_held());
+        assert_eq!(spawns.load(Ordering::Acquire), 1);
+
+        assert_eq!(lease.sync(2, t0 + Duration::from_secs(6)), AWAKE_POLL_ACTIVE);
+        assert_eq!(spawns.load(Ordering::Acquire), 1);
+
+        assert_eq!(lease.sync(0, t0 + Duration::from_secs(10)), AWAKE_POLL_ACTIVE);
+        assert!(lease.is_held());
+        assert_eq!(stops.load(Ordering::Acquire), 0);
+
+        assert_eq!(lease.sync(0, t0 + Duration::from_secs(20)), Duration::from_secs(5));
+        assert!(lease.is_held());
+        assert_eq!(stops.load(Ordering::Acquire), 0);
+
+        assert_eq!(lease.sync(1, t0 + Duration::from_secs(22)), AWAKE_POLL_ACTIVE);
+        assert!(lease.is_held());
+        assert_eq!(spawns.load(Ordering::Acquire), 1);
+        assert_eq!(stops.load(Ordering::Acquire), 0);
+
+        assert_eq!(lease.sync(0, t0 + Duration::from_secs(30)), AWAKE_POLL_ACTIVE);
+        assert_eq!(lease.sync(0, t0 + Duration::from_secs(45)), AWAKE_POLL_IDLE);
+        assert!(!lease.is_held());
+        assert_eq!(stops.load(Ordering::Acquire), 1);
+
+        assert_eq!(lease.sync(1, t0 + Duration::from_secs(50)), AWAKE_POLL_ACTIVE);
+        assert_eq!(spawns.load(Ordering::Acquire), 2);
+        latest_alive.lock().unwrap().as_ref().unwrap().store(false, Ordering::Release);
+        assert_eq!(lease.sync(1, t0 + Duration::from_secs(55)), AWAKE_POLL_ACTIVE);
+        assert_eq!(spawns.load(Ordering::Acquire), 3);
+
+        drop(lease);
+        assert_eq!(stops.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn window_occlusion_script_sets_flag_and_dispatches_event() {
+        let hidden = window_occlusion_script(true);
+        assert!(hidden.contains("window.__lokaWindowOccluded = true;"));
+        assert!(hidden.contains("new CustomEvent('loka:window-occlusion', { detail: { occluded: true } })"));
+        let visible = window_occlusion_script(false);
+        assert!(visible.contains("window.__lokaWindowOccluded = false;"));
+        assert!(visible.contains("new CustomEvent('loka:window-occlusion', { detail: { occluded: false } })"));
     }
 }

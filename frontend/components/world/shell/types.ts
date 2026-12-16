@@ -77,20 +77,20 @@ export type BoardView = "residents" | "quests" | "teams";
 export type Gate = { checked: boolean; me: Me | null };
 export type WorldAgentRead = { identity: WorldScopeIdentity; seq: number; patches: WorldAgentLivePatches; invalidated: boolean };
 export type WorldLoadEntry = WorldAgentRead & { request: Promise<WorldAgent[] | null> };
-export type OpenAction = "settings" | "notes" | "search" | "devices" | ProfileAction;
+export type OpenAction = "settings" | "notes" | "search" | "devices" | "marketplace" | ProfileAction;
 
 export const OPEN_ACTIONS: Record<string, OpenAction> = {
   settings: "settings",
   notes: "notes",
   search: "search",
   devices: "devices",
+  marketplace: "marketplace",
   status: "status",
   appearance: "appearance",
   shortcuts: "shortcuts",
   progress: "progress",
   changelog: "changelog",
 };
-
 export const QUOTE_KEEP_MS = 10 * 60_000;
 export const NOOP = () => {};
 export const NO_TERMINAL_SUMMARIES: TerminalSummary[] = [];
@@ -175,8 +175,8 @@ export const WINDOW_NAMES: Record<string, string> = {
   you: "Settings",
   workshop: "Folders",
   changelog: "What's new",
+  marketplace: "Marketplace",
   browser: "Browser",
-  "loka:academy": "Learn",
   lists: "Lists",
   quick: "Quick chat",
   history: "Session history",

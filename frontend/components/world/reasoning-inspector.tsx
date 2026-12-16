@@ -5,10 +5,10 @@ import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { CaretDown, CaretRight, Check, ClockCounterClockwise, GitBranch, GitCommit, PencilSimple, PushPin, Repeat, WarningCircle } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { runtimeName } from "@/lib/model-names";
-import { classifyAttemptCheckpoints, formatReasoningCountdown, type AttemptCheckpointNode } from "@/lib/persistent-reasoning";
+import { classifyAttemptCheckpoints, evalVerdictMeta, formatEvalMetric, formatReasoningCountdown, hasEvalGuardMetrics, type AttemptCheckpointNode, type EvalVerdictTone } from "@/lib/persistent-reasoning";
 import { useNow } from "@/lib/clock";
 import type { ReasoningLedgerResponse, ReasoningPatch, WorldAgent } from "@/lib/world";
-import { CollapsibleContent, CollapsibleDisclosure, CollapsibleSwap } from "./controls";
+import { CollapsibleContent, CollapsibleDisclosure, CollapsibleSwap, TextArea } from "./controls";
 import { AgentProfileAvatar } from "./profile-card";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, INPUT, LIFT } from "./styles";
 import { EmptyState } from "./settings-shell";
@@ -26,12 +26,39 @@ export const ReasoningCountdown = memo(function ReasoningCountdown({
   return <>{formatReasoningCountdown(deadlineAt, pausedRemainingSecs, now)}</>;
 });
 
+function evalToneClass(tone: EvalVerdictTone): string {
+  switch (tone) {
+    case "ok":
+      return "text-w-ok";
+    case "warn":
+      return "text-w-alert";
+    case "danger":
+      return "text-w-danger";
+    default:
+      return "text-w-muted";
+  }
+}
+
+function EvalVerdictInline({ verdict }: { verdict: string | null | undefined }) {
+  const meta = evalVerdictMeta(verdict);
+  if (!meta) return null;
+  const tone = evalToneClass(meta.tone);
+  return (
+    <span className={cn("inline-flex items-center gap-1 font-semibold", tone)}>
+      {meta.tone === "ok" ? <Check size={11} weight="bold" aria-hidden /> : <WarningCircle size={11} weight="bold" aria-hidden />}
+      <span>{meta.label}</span>
+    </span>
+  );
+}
+
 export function ReasoningSummaryControl({
   attempt,
   deadlineAt,
   pausedRemainingSecs,
   checksPassed,
   checksTotal,
+  bestTestScore,
+  evalVerdict,
   canEdit,
   busy,
   onOpen,
@@ -42,6 +69,8 @@ export function ReasoningSummaryControl({
   pausedRemainingSecs: number | null;
   checksPassed: number;
   checksTotal: number;
+  bestTestScore?: number | null;
+  evalVerdict?: string | null;
   canEdit: boolean;
   busy: boolean;
   onOpen: () => void;
@@ -73,6 +102,14 @@ export function ReasoningSummaryControl({
         )}
         {!canEdit && <span className="whitespace-nowrap border-l-2 border-w-ink px-2.5 py-1.5 font-semibold text-w-strong"><ReasoningCountdown deadlineAt={deadlineAt} pausedRemainingSecs={pausedRemainingSecs} /></span>}
         <button type="button" onClick={onOpen} className={cn("whitespace-nowrap border-l-2 border-w-ink px-2.5 py-1.5 font-semibold text-w-strong hover:bg-w-sand/50", FOCUS)}>{checksPassed}/{checksTotal} checks</button>
+        {(bestTestScore != null || evalVerdict) && (
+          <button type="button" onClick={onOpen} className={cn("inline-flex items-center gap-1.5 whitespace-nowrap border-l-2 border-w-ink px-2.5 py-1.5 hover:bg-w-sand/50", FOCUS)}>
+            {formatEvalMetric(bestTestScore) !== null && (
+              <span className="font-mono font-semibold tabular-nums text-w-strong">Test {formatEvalMetric(bestTestScore)}</span>
+            )}
+            <EvalVerdictInline verdict={evalVerdict} />
+          </button>
+        )}
       </div>
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content side="bottom" align="end" sideOffset={6} className={cn(LIFT, "z-50 w-44 rounded-lg bg-w-paper p-2")}>
@@ -242,7 +279,7 @@ function InlineField({
       <CollapsibleSwap activeKey={editing ? "edit" : "view"}>
         {editing ? (
           <div className="space-y-2">
-            <textarea className={cn(INPUT, "min-h-24 w-full resize-y")} value={draft} onChange={(event) => setDraft(event.target.value)} autoFocus />
+            <TextArea minRows={4} maxRows={20} className={cn(INPUT, "w-full")} value={draft} onChange={(event) => setDraft(event.target.value)} autoFocus />
             <div className="flex justify-end gap-2">
               <button type="button" disabled={busy} onClick={() => { setError(null); setDraft(value); setEditing(false); }} className={BTN_SECONDARY_SM}>Cancel</button>
               <button type="button" disabled={busy} onClick={() => void save()} className={BTN_PRIMARY_SM}>{busy ? <Shimmer>Saving</Shimmer> : "Save"}</button>
@@ -355,7 +392,16 @@ function CheckpointCard({
                       Latest
                     </span>
                   )}
-                  {attempt.score !== null && <span className="font-mono font-semibold tabular-nums text-w-strong">Score {attempt.score}</span>}
+                  {formatEvalMetric(attempt.test_score) !== null && (
+                    <span className="font-mono font-semibold tabular-nums text-w-strong">Test {formatEvalMetric(attempt.test_score)}</span>
+                  )}
+                  {formatEvalMetric(attempt.train_score) !== null && (
+                    <span className="font-mono tabular-nums text-w-text2">Train {formatEvalMetric(attempt.train_score)}</span>
+                  )}
+                  {attempt.score !== null && attempt.score !== attempt.test_score && (
+                    <span className="font-mono font-semibold tabular-nums text-w-strong">Score {attempt.score}</span>
+                  )}
+                  <EvalVerdictInline verdict={attempt.eval_verdict} />
                   {totalChecks > 0 && (
                     <span className={cn("font-mono tabular-nums", hasFailure ? "text-w-danger" : "text-w-ok")}>
                       {passedChecks}/{totalChecks} checks
@@ -464,13 +510,30 @@ export function ReasoningInspector({
           <Check size={15} weight="bold" className="text-w-ok" />
           <h3 className="text-w-xs font-semibold text-w-muted">Best verified state</h3>
         </div>
-        {state.best_git_sha || state.best_score !== null ? (
+        {state.best_git_sha || state.best_score !== null || hasEvalGuardMetrics(state) ? (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-w-sm">
               {state.best_git_sha && <span className="inline-flex items-center gap-1.5 font-mono text-w-strong"><GitCommit size={14} />{state.best_git_sha.slice(0, 10)}</span>}
-              {state.best_score !== null && <span className="font-semibold text-w-strong">Score {state.best_score}</span>}
+              {state.best_score !== null && state.best_score !== state.best_test_score && <span className="font-semibold text-w-strong">Score {state.best_score}</span>}
               <span className="text-w-text2">{passed}/{bestChecks.length} checks passed</span>
             </div>
+            {hasEvalGuardMetrics(state) && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-w-line/70 pt-2 text-w-xs">
+                {formatEvalMetric(state.best_test_score) !== null && (
+                  <span className="font-mono font-semibold tabular-nums text-w-strong">Test {formatEvalMetric(state.best_test_score)}</span>
+                )}
+                {formatEvalMetric(state.best_train_score) !== null && (
+                  <span className="font-mono tabular-nums text-w-text2">Train {formatEvalMetric(state.best_train_score)}</span>
+                )}
+                {formatEvalMetric(state.noise_band) !== null && (
+                  <span className="font-mono tabular-nums text-w-muted">Noise ±{formatEvalMetric(state.noise_band)}</span>
+                )}
+                {formatEvalMetric(state.quality_floor) !== null && (
+                  <span className="font-mono tabular-nums text-w-muted">Floor {formatEvalMetric(state.quality_floor)}</span>
+                )}
+                <EvalVerdictInline verdict={state.latest_eval_verdict} />
+              </div>
+            )}
             {bestChecks.length > 0 && (
               <ul className="divide-y divide-w-line rounded-lg border border-w-line bg-w-paper/55">
                 {bestChecks.map((check, index) => (

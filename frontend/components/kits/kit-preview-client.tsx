@@ -15,6 +15,7 @@ import {
 } from "@/lib/kits";
 import { BTN_PRIMARY, BTN_SECONDARY } from "@/components/world/styles";
 import { Shimmer } from "@/components/world/shimmer";
+import { Checkbox } from "@/components/world/controls";
 
 export function KitPreviewClient({
   kit,
@@ -175,12 +176,11 @@ export function KitPreviewClient({
               )}
               {webSignedIn && (
                 <label className="mt-2 flex cursor-pointer items-start gap-2 pt-1 text-w-xs font-medium text-w-strong">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={trusted}
                     onChange={(e) => setTrusted(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-w-ink accent-w-teal"
-                  />
+                    className="mt-0.5"
+ />
                   <span>I reviewed these exact commands and URLs and trust this setup.</span>
                 </label>
               )}

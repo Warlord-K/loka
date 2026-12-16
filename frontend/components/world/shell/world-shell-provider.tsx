@@ -32,6 +32,7 @@ import {
 } from "@/lib/companion";
 import { markChangelogSeen, takeChangelogToast } from "@/lib/changelog";
 import { CLOSE_TAB_EVENT, desktopApi, isDesktopApp } from "@/lib/desktop";
+import { formatDocumentTitle, keepDocumentTitle } from "@/lib/document-title";
 import type { ConversationForeground } from "@/lib/exact-world-navigation";
 import {
   configureWorldPresence,
@@ -61,8 +62,9 @@ import { parseOpens } from "../places";
 import { setTerminalShown, useAppRunner } from "../run-command";
 import { HEARTH } from "../world";
 import { useCompanionStore } from "./companion-store";
+import { useAppVisible } from "@/lib/app-visibility";
 import { useLokaEvents, useWorldEvents } from "./event-stream";
-import { besideSide, documentIsVisible, documentVisibleOnServer, OPEN_ACTIONS, subscribeDocumentVisibility } from "./helpers";
+import { besideSide, OPEN_ACTIONS } from "./helpers";
 import { useWorldNavigation, VIEW_SLOT } from "./navigation-store";
 import { WELCOMED_KEY, WINDOW_NAMES } from "./types";
 import { useWorldData } from "./use-world-data";
@@ -81,7 +83,7 @@ function useWorldShellValue({
   initialMe: Me | null;
   initialWorld?: Promise<WorldStartupSnapshot | null>;
 }) {
-  const documentVisible = useSyncExternalStore(subscribeDocumentVisibility, documentIsVisible, documentVisibleOnServer);
+  const documentVisible = useAppVisible();
   const [wide, setWide] = useState(false);
   useEffect(() => {
     const query = window.matchMedia("(min-width: 1024px)");
@@ -417,10 +419,12 @@ function useWorldShellValue({
                                   ? makeViewTab("history")
                                   : nav.windowKey === "changelog"
                                     ? makeViewTab("changelog")
-                                    : nav.windowKey === "sheet" && nav.sheet?.kind === "agents"
-                                      ? makeViewTab(nav.sheet.surface)
-                                      : nav.windowKey.startsWith("agent:") && nav.dialogAgent
-                                        ? makeTab("agent", nav.dialogAgent.id, nav.dialogAgent.name)
+                                    : nav.windowKey === "marketplace"
+                                      ? makeViewTab("marketplace")
+                                      : nav.windowKey === "sheet" && nav.sheet?.kind === "agents"
+                                        ? makeViewTab(nav.sheet.surface)
+                                        : nav.windowKey.startsWith("agent:") && nav.dialogAgent
+                                          ? makeTab("agent", nav.dialogAgent.id, nav.dialogAgent.name)
                                         : null;
 
   const companionHost = tabbed && !nav.benchOver && !nav.hasNonTabModal && (Boolean(viewTabForWindow) || centerHosted || nav.questRoomInMain);
@@ -585,14 +589,8 @@ function useWorldShellValue({
   })();
   const titleName = !nav.windowOpen && !nav.workbench && !tabName ? null : tabName ?? windowName;
   useEffect(() => {
-    const base = titleName ?? "Loka";
-    const wanted = data.titleUnread > 0 ? `(${data.titleUnread > 99 ? "99+" : data.titleUnread}) ${base}` : base;
-    document.title = wanted;
-    const keep = new MutationObserver(() => {
-      if (document.title !== wanted) document.title = wanted;
-    });
-    keep.observe(document.head, { subtree: true, childList: true, characterData: true });
-    return () => keep.disconnect();
+    const wanted = formatDocumentTitle(titleName, data.titleUnread);
+    return keepDocumentTitle(document, wanted);
   }, [data.titleUnread, titleName]);
 
   useEffect(() => {
@@ -640,6 +638,7 @@ function useWorldShellValue({
     if (nav.listsOpen) open.add("lists");
     if (nav.loka?.kind === "academy") open.add("academy");
     if (nav.changelogOpen) open.add("changelog");
+    if (nav.marketplaceOpen) open.add("marketplace");
     if (typeof nav.history === "string") open.add(`history:${nav.history}`);
     if (tabbed && !nav.benchOver) {
       for (const pane of companion.panes) {
@@ -654,7 +653,7 @@ function useWorldShellValue({
       }
     }
     return open;
-  }, [nav.dialog, nav.chatOpen, nav.chatAgent, nav.chatChannel, nav.reports, nav.listsOpen, nav.loka, nav.changelogOpen, nav.history, tabbed, nav.benchOver, companion]);
+  }, [nav.dialog, nav.chatOpen, nav.chatAgent, nav.chatChannel, nav.reports, nav.listsOpen, nav.loka, nav.changelogOpen, nav.marketplaceOpen, nav.history, tabbed, nav.benchOver, companion]);
   openTargetsRef.current = openTargets;
   useEffect(() => {
     if (openTargets.size) dismissToasts((t) => !!t.target && openTargets.has(t.target));
@@ -915,7 +914,7 @@ function useWorldShellValue({
   useEffect(() => {
     if (!loaded) return;
     const params = new URLSearchParams(window.location.search);
-    const wanted = params.get("open");
+    const wanted = params.get("open") || (params.get("view") === "marketplace" ? "marketplace" : null);
     companionStore.viewRestored.current = true;
     const settle = () => window.requestAnimationFrame(() => window.requestAnimationFrame(() => companionStore.setRestoreSettled(true)));
     if (!wanted) {

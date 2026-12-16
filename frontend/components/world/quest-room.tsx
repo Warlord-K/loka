@@ -35,7 +35,7 @@ import { ThoughtMatrix } from "./thought-matrix";
 import { useThinkingPref } from "./live-thinking";
 import { ChatSkeleton } from "./skeleton";
 import { VoiceField } from "./voice-ui";
-import { CollapsibleContent, CollapsibleDisclosure, MENU, ProgressBar, WSelect } from "./controls";
+import { CollapsibleContent, CollapsibleDisclosure, MENU, ProgressBar, WSelect, Checkbox } from "./controls";
 import { takeEscape } from "@/lib/escape";
 import { useDraft } from "./drafts";
 import { OpenWorkshop } from "./workbench/open-workshop";
@@ -404,6 +404,20 @@ function openQuest(part: QuestPart) {
 
 function questLink(taskId: string): string {
   return `quest:${taskId}`;
+}
+
+function runAnchor(run: RoomRun, marks: { agentId: string | null; at: string }[]): string {
+  const queued = Date.parse(run.created_at);
+  if (!Number.isFinite(queued)) return run.created_at;
+  const started = run.started_at ? Date.parse(run.started_at) : NaN;
+  const until = (Number.isFinite(started) ? Math.max(started, queued) : queued) + 15_000;
+  let anchor = queued;
+  for (const mark of marks) {
+    if (mark.agentId && mark.agentId !== run.agent_id) continue;
+    const at = Date.parse(mark.at);
+    if (Number.isFinite(at) && at >= queued - 2_000 && at <= until && at >= anchor) anchor = at + 1;
+  }
+  return anchor === queued ? run.created_at : new Date(anchor).toISOString();
 }
 
 function withoutQuestLink(body: string, taskId: string): string {
@@ -912,7 +926,7 @@ const MessageRow = memo(function MessageRow({ message, taskId, meId, byId, membe
   onOpenSession: (sessionId: string) => void;
 }) {
   const meta = message.meta ?? {};
-  if (meta.kind === "quest") return <QuestCard meta={meta} body={message.body} handles={handles} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} fullWidth />;
+  if (meta.kind === "quest") return <QuestCard meta={meta} body={message.body} handles={handles} onOpenAgent={onOpenAgent} onOpenSession={onOpenSession} roomTaskId={taskId} fullWidth />;
   const human = message.author_kind === "user";
   const mine = human && !!meId && message.author_user_id === meId;
   const agent = byId.get(message.author_agent_id ?? message.agent_id);
@@ -1163,7 +1177,7 @@ function QuestComposer({
         <>
           {steering && (
             <label className="flex items-center gap-1.5 text-w-xs text-w-text2">
-              <input type="checkbox" checked={interrupt} onChange={(event) => setInterrupt(event.target.checked)} className="accent-w-alert" />
+              <Checkbox tone="alert" checked={interrupt} onChange={(event) => setInterrupt(event.target.checked)} />
               Stop the current step first
             </label>
           )}
@@ -1663,6 +1677,10 @@ export function QuestRoom({
   const entries = useMemo(() => {
     if (task && task.id !== taskId) return [];
     const deliveredEvents = deliveredCompletionEvents(displayMessages, events, taskId);
+    const startMarks = [
+      ...events.filter((e) => e.type === "task.started").map((e) => ({ agentId: e.agent_id ?? null, at: e.created_at })),
+      ...displayMessages.filter((m) => m.meta?.kind === "quest" && m.meta.status === "started").map((m) => ({ agentId: m.agent_id, at: m.created_at })),
+    ];
     const list: Entry[] = [
       ...displayMessages
         .filter((m) => m.id !== clarification?.id && !board.folded.has(m.id) && kindOf(m) !== "question")
@@ -1671,9 +1689,13 @@ export function QuestRoom({
       ...events
         .filter((e) => !QUIET_EVENTS.test(e.type) && e.type !== "deadline.updated" && (e.type !== "reasoning.updated" || Boolean(e.payload?.switched)))
         .map((e) => ({ kind: "event" as const, at: e.created_at, key: `e${e.seq}`, event: e, deliveredSummary: deliveredEvents.has(e.seq) })),
-      ...runs.filter((r) => r.kind !== "turn").map((r) => ({ kind: "run" as const, at: r.created_at, key: `r${r.id}`, run: r })),
+      ...runs.filter((r) => r.kind !== "turn").map((r) => ({ kind: "run" as const, at: runAnchor(r, startMarks), key: `r${r.id}`, run: r })),
     ];
-    return list.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    const time = (at: string) => {
+      const ms = Date.parse(at);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+    return list.map((entry, index) => ({ entry, index, ms: time(entry.at) })).sort((a, b) => a.ms - b.ms || a.index - b.index).map(({ entry }) => entry);
   }, [displayMessages, events, runs, board, task, taskId, clarification?.id]);
 
   const endRef = useRef<HTMLDivElement>(null);
@@ -2868,6 +2890,8 @@ export function QuestRoom({
                 pausedRemainingSecs={reasoningPaused}
                 checksPassed={reasoningChecksPassed}
                 checksTotal={reasoningChecksTotal}
+                bestTestScore={reasoningSummary?.best_test_score ?? null}
+                evalVerdict={reasoningSummary?.eval_verdict ?? null}
                 canEdit={canEditReasoning}
                 busy={updateReasoning.isPending}
                 onOpen={() => {
