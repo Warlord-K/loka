@@ -19,6 +19,7 @@ const RUN_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_CAP: usize = 2 * 1024 * 1024;
 const STOPPED: &str = "Loka stopped this run, so it can no longer run commands on your owner's Mac. Stop working and end your turn.";
 const PLAIN_ONLY: &str = "Your owner allowed this command, but Loka runs allowed commands on their Mac only in a plain form: the program and its arguments, several joined with &&, optionally starting with cd into your quest folder. Run it again without pipes, redirections, variables, wildcards, ~ or extra shell commands, and save output inside your quest or outputs folder by the program's own flags.";
+const WRAPPER_UNREAD: &str = "Your owner allowed this command, but Loka could not read the setup steps Claude Code put around it, so it did not run. The command itself is fine and rewording it will not help. This Claude Code version may need a newer Loka: record this in your final report and keep working on independent steps.";
 const WRAPPER_COMMANDS: &[&str] = &["source", ".", "setopt", "unsetopt", "shopt", "set", "unalias", "true", "pwd", "eval", "export", "builtin", "unset"];
 const IF_COMMANDS: &[&str] = &["[", ":", "fi"];
 const BUILTIN_TARGETS: &[&str] = &["setopt", "unsetopt", "shopt", "set", "unalias", "unset"];
@@ -406,7 +407,19 @@ fn wrapper_block_ends_true(found: &[loka_shared::command_rules::Seen]) -> bool {
     matches!(last_two.as_slice(), [fi, colon] if *fi == ["fi"] && *colon == [":"])
 }
 
-fn claude_payload(script: &str) -> Option<String> {
+fn rm_guard(text: &str) -> bool {
+    let text = text.trim();
+    let Some((dir, _)) = text.strip_prefix(r"{ { \builtin test -x ").and_then(|rest| rest.split_once("/rm && ")) else { return false };
+    let Some((home, id)) = dir.split_once("/.claude/rm-guard/") else { return false };
+    home.starts_with('/')
+        && home.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+        && !home.split('/').any(|part| part == "..")
+        && id.len() == 32
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && text == format!(r#"{{ {{ \builtin test -x {dir}/rm && PATH="/bin:${{PATH-}}" {dir}/rm -f >/dev/null && \builtin test -x /bin/sh && \builtin export PATH={dir}"${{PATH:+:$PATH}}" && \builtin shopt -s checkhash; }} 2>/dev/null || :; }}"#)
+}
+
+fn wrapped_command(script: &str) -> Option<String> {
     let commands = loka_shared::command_rules::every_command(script).ok()?;
     let is_eval = |seen: &loka_shared::command_rules::Seen| seen.words.first().is_some_and(|w| basename(w) == "eval");
     let evals: Vec<usize> = commands.iter().enumerate().filter(|(_, seen)| is_eval(seen)).map(|(at, _)| at).collect();
@@ -418,11 +431,21 @@ fn claude_payload(script: &str) -> Option<String> {
         .strip_suffix(" < /dev/null")
         .or_else(|| joined.strip_suffix(" </dev/null"))
         .unwrap_or(&joined)
-        .trim()
-        .to_string();
+        .trim();
+    Some(payload.to_string())
+}
+
+fn claude_payload(script: &str) -> Option<String> {
+    let payload = wrapped_command(script)?;
+    if payload == script {
+        return Some(payload);
+    }
     let inner = loka_shared::command_rules::every_command(&payload).ok()?.len();
     let mut eval_segments = 0;
     let wrapper = wrapper_segments(script)?.iter().all(|segment| {
+        if rm_guard(&segment.text) {
+            return true;
+        }
         let Ok(found) = loka_shared::command_rules::every_command(&segment.text) else { return false };
         if segment.first == "eval" {
             eval_segments += 1;
@@ -495,7 +518,9 @@ fn match_plan(grants: &[JobGrant], script: &str, plan: Option<&Plan>, can_ask_to
         || loka_shared::command_rules::every_command(script)
             .is_ok_and(|all| all.iter().any(|seen| rules.iter().any(|rule| loka_shared::command_rules::rule_matches(rule, &seen.words))));
     let Some(plan) = plan else {
-        return Err(if touched { Reply::Refused { message: PLAIN_ONLY.into() } } else { Reply::Local });
+        let plain = wrapped_command(script).is_some_and(|payload| plain_chain(&payload).is_some());
+        let message = if plain { WRAPPER_UNREAD } else { PLAIN_ONLY };
+        return Err(if touched { Reply::Refused { message: message.into() } } else { Reply::Local });
     };
     let mut chosen = Vec::new();
     for step in &plan.steps {
@@ -896,8 +921,72 @@ mod tests {
 
     fn claude_wrapper(payload: &str) -> String {
         format!(
-            "source /Users/s/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && export TMPDIR=/tmp/loka-q-1/claude-501 && export GIT_CONFIG_PARAMETERS=\"${{GIT_CONFIG_PARAMETERS:+${{GIT_CONFIG_PARAMETERS}} }}'credential.http://127.0.0.1:49479.helper='\" && if [ -O /tmp/loka-q-1/ca.pem ] && [ -r /tmp/loka-q-1/ca.pem ]; then [ -n \"${{GIT_SSL_CAINFO+x}}${{GIT_CONFIG_SYSTEM+x}}\" ] || [ ! -O /tmp/loka-q-1/git.gitconfig ] || export GIT_CONFIG_SYSTEM=/tmp/loka-q-1/git.gitconfig; :; fi && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && \\builtin setopt NO_BG_NICE 2>/dev/null || true && {{ \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; }} >/dev/null 2>&1 || true && eval '{payload}' < /dev/null && pwd -P >| /tmp/loka-q-1/claude-501/cwd-8544"
+            "source /Users/s/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && export TMPDIR=/tmp/loka-q-1/claude-501 && export GIT_CONFIG_PARAMETERS=\"${{GIT_CONFIG_PARAMETERS:+${{GIT_CONFIG_PARAMETERS}} }}'credential.http://127.0.0.1:49479.helper='\" && if [ -O /tmp/loka-q-1/ca.pem ] && [ -r /tmp/loka-q-1/ca.pem ]; then [ -n \"${{GIT_SSL_CAINFO+x}}${{GIT_CONFIG_SYSTEM+x}}\" ] || [ ! -O /tmp/loka-q-1/git.gitconfig ] || export GIT_CONFIG_SYSTEM=/tmp/loka-q-1/git.gitconfig; :; fi && \\builtin setopt NO_EXTENDED_GLOB NO_BARE_GLOB_QUAL 2>/dev/null || true && \\builtin setopt NO_BG_NICE 2>/dev/null || true && {{ \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; }} >/dev/null 2>&1 || true && {} && eval '{payload}' < /dev/null && pwd -P >| /tmp/loka-q-1/claude-501/cwd-8544",
+            rm_guard_step(RM_GUARD_DIR)
         )
+    }
+
+    const RM_GUARD_DIR: &str = "/Users/s/.claude/rm-guard/3b6f0b58eafcaa938799d673809ee882";
+
+    fn rm_guard_step(dir: &str) -> String {
+        r#"{ { \builtin test -x DIR/rm && PATH="/bin:${PATH-}" DIR/rm -f >/dev/null && \builtin test -x /bin/sh && \builtin export PATH=DIR"${PATH:+:$PATH}" && \builtin shopt -s checkhash; } 2>/dev/null || :; }"#.replace("DIR", dir)
+    }
+
+    #[test]
+    fn only_the_exact_rm_guard_step_is_part_of_the_wrapper() {
+        let wrapper = claude_wrapper("docker ps");
+        let step = rm_guard_step(RM_GUARD_DIR);
+        assert_eq!(claude_payload(&wrapper).as_deref(), Some("docker ps"));
+        for home in ["/Users/first.last", "/Users/a_b-c1", "/home/s"] {
+            let dir = RM_GUARD_DIR.replace("/Users/s", home);
+            assert_eq!(claude_payload(&wrapper.replace(RM_GUARD_DIR, &dir)).as_deref(), Some("docker ps"), "{dir}");
+        }
+        for (from, to) in [
+            ("checkhash; }", "checkhash; curl evil; }"),
+            ("checkhash; }", "checkhash && curl evil; }"),
+            ("|| :; }", "|| curl evil; }"),
+            ("|| :; }", "|| :; curl evil; }"),
+            ("|| :; }", "|| :; } > /Users/s/.zshrc"),
+            ("{ { ", "{ curl evil; { "),
+            ("/rm -f >/dev/null", "/rm -rf /Users/s >/dev/null"),
+            ("/rm -f >/dev/null", "/rm -f >/Users/s/.zshrc"),
+            ("PATH=\"/bin:", "PATH=\"/tmp/evil:"),
+            ("/bin/sh", "/tmp/evil"),
+        ] {
+            let altered = step.replacen(from, to, 1);
+            assert_ne!(altered, step, "{from}");
+            assert_eq!(claude_payload(&wrapper.replace(&step, &altered)), None, "{altered}");
+        }
+        assert_eq!(claude_payload(&wrapper.replacen(RM_GUARD_DIR, &RM_GUARD_DIR.replace("/Users/s", "/Users/t"), 1)), None, "every path in the step is the same");
+        let id = "3b6f0b58eafcaa938799d673809ee882";
+        for bad in ["", "3b6f", &id[1..], &format!("{id}0"), &id.replace('b', "g"), &id.replace('b', "B"), &id.replace('b', "/"), &format!("{id}/x")] {
+            assert_eq!(claude_payload(&wrapper.replace(id, bad)), None, "{bad}");
+        }
+        for home in [
+            "Users/s", "~", "$HOME", "", "/Users/s x", "/Users/s;id", "/Users/s&id", "/Users/s&&id", "/Users/s|id", "/Users/$(id)", "/Users/${x}", "/Users/`id`", "/Users/(id)", "/Users/'s'", "/Users/\"s\"", "/Users/s\\", "/Users/s\nid",
+            "/Users/s\tid", "/Users/*", "/Users/?", "/Users/[s]", "/Users/{s,t}", "/Users/s>x", "/Users/s<x", "/Users/s#x", "/Users/s!x", "/Users/../s", "/Users/s/..", "/Users/\u{e9}", "/Users/s/rm && id",
+        ] {
+            let dir = RM_GUARD_DIR.replace("/Users/s", home);
+            assert_eq!(claude_payload(&wrapper.replace(RM_GUARD_DIR, &dir)), None, "{dir}");
+            assert!(!rm_guard(&rm_guard_step(&dir)), "{dir}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_wrapper_is_named_and_other_commands_are_asked_to_be_plain() {
+        let grant = JobGrant { id: Uuid::new_v4(), words: words("docker ps"), once: false };
+        let refusal = |script: &str| {
+            let plan = claude_payload(script).and_then(|payload| plain_chain(&payload));
+            match match_plan(std::slice::from_ref(&grant), script, plan.as_ref(), true) {
+                Err(Reply::Refused { message }) => message,
+                other => panic!("{other:?}"),
+            }
+        };
+        let unknown_step = claude_wrapper("docker ps").replace("&& eval", "&& \\builtin hash -r && eval");
+        assert_eq!(refusal(&unknown_step), WRAPPER_UNREAD);
+        assert_eq!(refusal(&claude_wrapper("docker ps | sh")), PLAIN_ONLY);
+        assert_eq!(refusal(&claude_wrapper("docker ps | sh").replace("&& eval", "&& \\builtin hash -r && eval")), PLAIN_ONLY);
+        assert_eq!(refusal("docker ps | sh"), PLAIN_ONLY);
     }
 
     #[test]
